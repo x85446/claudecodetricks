@@ -154,6 +154,7 @@ product-milestones	userglobal	self	product
 product-prd	userglobal	self	product
 product-requirements	userglobal	self	product
 product-roadmap	userglobal	self	product
+qa	userglobal	self	-
 production-process-ai	-	~/workspace/izuma/fintool/.claude/skills/production-process-ai	-
 profile-tools	pmt	self	-
 promote-dead-letter	-	~/workspace/gravhl/GROUPS/backend/gravhl-code-factory/global/skills/operator/promote-dead-letter	-
