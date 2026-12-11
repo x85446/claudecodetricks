@@ -81,6 +81,17 @@ test-e2e:  ## End-to-end workflow tests
 	@$(GO) test -tags=e2e ./...
 ```
 
+### Docs (optional)
+
+The six `##@ Docs` targets are required (see SKILL.md). A project that commits or deploys its generated
+docs adds a publish target beside them:
+
+```makefile
+.PHONY: docs-publish
+docs-publish: docs  ## Copy the built docs into the committed docs/api/ directory
+	@./makehelp.sh docs-publish
+```
+
 ### Development (optional)
 
 `run` itself is required (see SKILL.md), but a multi-binary repo adds one `run-<name>` per extra binary
@@ -176,6 +187,7 @@ cmd_uninstall_completions() {
 | Build / compile           | Daemon management        |
 | Test execution            | Runtime configuration    |
 | Code quality (lint, fmt)  | Version / info queries   |
+| Documentation build       |                          |
 | Dependency management     | Service lifecycle        |
 | Install (initial setup)   | User-facing operations   |
 | Development workflow      |                          |
@@ -189,7 +201,8 @@ cmd_uninstall_completions() {
 |-----------------|-----------------------|---------------------------------------|
 | **General**     | `help`                | Display organized help message        |
 |                 | `prereqs`             | Check/install prerequisites (OS-aware)|
-| **Build**       | `build`               | Build CLI + daemon (debug mode)       |
+| **Build**       | `all`                 | Build everything: `build` and `docs`  |
+|                 | `build`               | Build CLI + daemon (debug mode)       |
 |                 | `build-production`    | Cross-compile release binaries        |
 |                 | `build-daemons`       | Build daemons for all platforms       |
 |                 | `proto`               | Generate Go code from protobuf        |
@@ -204,7 +217,13 @@ cmd_uninstall_completions() {
 |                 | `test-pkg`            | Run tests for specific package        |
 | **Quality**     | `lint`                | Run golangci-lint                     |
 |                 | `fmt`                 | Format code with gofmt/goimports      |
-|                 | `check`               | Run lint + test together              |
+|                 | `check`               | Run lint + test + docs-check together |
+| **Docs**        | `docs`                | Build all documentation               |
+|                 | `docs-api`            | Generate the API reference            |
+|                 | `docs-check`          | Narration scan and link check         |
+|                 | `docs-serve`          | Preview the docs locally              |
+|                 | `docs-run`            | Alias for docs-serve                  |
+|                 | `docs-tutorial`       | Launch the tutorial menu              |
 | **Install**     | `install`             | Alias for install-dev                 |
 |                 | `install-dev`         | Build and install as symlinks         |
 |                 | `install-production`  | Build and install as copies           |
@@ -213,7 +232,7 @@ cmd_uninstall_completions() {
 |                 | `cycle`               | uninstall -> clean -> build -> install |
 |                 | `run`                 | **Required** — run the headline use    |
 |                 | `watch`               | Watch for changes and rebuild         |
-| **Cleanup**     | `clean`               | Remove build artifacts                |
+| **Cleanup**     | `clean`               | Remove build artifacts and built docs |
 |                 | `clean-all`           | Deep clean including vendor           |
 
 ### Common Workflows
@@ -240,6 +259,13 @@ make test             # All tests
 make test-unit        # Fast unit tests only
 make test-pkg PKG=internal/config  # Single package
 make test-docker      # Docker integration tests
+```
+
+**Documentation:**
+```bash
+make docs             # Build the docs into ./build/docs
+make docs-serve       # Preview them (make docs-run is the same)
+make docs-check       # Narration scan and link check, also part of make check
 ```
 
 **Release build:**
@@ -271,5 +297,8 @@ make build-production # Cross-compile for all platforms
 | `cmd_prereqs`              | OS-aware prerequisite checking                 |
 | `cmd_build_production`     | Cross-platform production builds with LDFLAGS  |
 | `cmd_build_daemons`        | Multi-platform daemon builds (CGO handling)    |
+| `cmd_docs`, `cmd_docs_api` | Documentation build and API reference          |
+| `cmd_docs_check`           | Narration scan and relative-link check         |
+| `cmd_docs_serve`           | Local documentation preview                    |
 | `cmd_install_completions`  | Shell completion installation (bash, zsh, fish)|
 | `cmd_uninstall_completions`| Shell completion removal                       |

@@ -1,8 +1,8 @@
 ---
 name: dev-makefiles
-description: Governs ALL build/automation work in any repo that has (or should have) a Makefile — building, compiling, adding build targets, wiring test/install/run automation. Use when creating or modifying a Makefile, adding make targets, setting up a build system, creating makehelp.sh, migrating to the 2-layer convention, or whenever a plan step builds, compiles, or scripts a repeatable dev task — that work goes through make targets per this skill, not ad-hoc shell commands.
+description: Governs ALL build/automation work in any repo that has (or should have) a Makefile — building, compiling, adding build targets, wiring test/install/run/docs automation. Use when creating or modifying a Makefile, adding make targets, setting up a build system, creating makehelp.sh, migrating to the 2-layer convention, or whenever a plan step builds, compiles, or scripts a repeatable dev task — that work goes through make targets per this skill, not ad-hoc shell commands.
 argument-hint: "[action] [details]"
-version: 1.4.0
+version: 1.5.0
 ---
 
 # Building Makefiles
@@ -21,18 +21,18 @@ Follow these steps in order. The first decision determines which path to take.
    ```bash
    find . -name Makefile -not -path '*/vendor/*' -not -path '*/node_modules/*' -not -path '*/.git/*'
    ```
-2. For each: does a sibling `makehelp.sh` exist, how many `##@` section headers does it have, and **does it define `all` and `run`**?
+2. For each: does a sibling `makehelp.sh` exist, how many `##@` section headers does it have, and **does it define `all`, `run` and `docs`**?
 3. Identify the project's language/toolchain (go.mod, package.json, Cargo.toml, pyproject.toml, etc.)
 4. **Print the inventory with a path assigned to each, before changing anything:**
 
-   | Makefile | makehelp.sh | `##@` | `all` | `run` | Path |
-   |---|---|---|---|---|---|
-   | `./Makefile` | no | 0 | no | no | **C — migrate** |
-   | `./experiment/policing/Makefile` | yes | 7 | `proto build` | no | B — maintain (**add `run`**, **normalize `all`**) |
+   | Makefile | makehelp.sh | `##@` | `all` | `run` | `docs` | Path |
+   |---|---|---|---|---|---|---|
+   | `./Makefile` | no | 0 | no | no | no | **C — migrate** |
+   | `./experiment/policing/Makefile` | yes | 7 | `proto build` | no | no | B — maintain (**add `run`**, **add `##@ Docs`**, **normalize `all`**) |
 
-   A missing `all` or `run` is a defect on every row it appears on, including rows that are otherwise
-   conforming. Record what an existing `all` actually depends on — anything other than `build` alone needs
-   normalizing, not preserving.
+   A missing `all`, `run` or `##@ Docs` section is a defect on every row it appears on, including rows that
+   are otherwise conforming. Record what an existing `all` actually depends on — anything other than `build`
+   and `docs` needs normalizing, not preserving.
 
 Every first-party Makefile gets a path. Vendored and third-party Makefiles are excluded — list them as excluded rather than omitting them silently.
 
@@ -46,12 +46,13 @@ The path is chosen **per Makefile**, not per invocation. A repo with a non-confo
 3. Generate both `Makefile` and `makehelp.sh` from the templates
 4. Replace all `myapp` placeholders with the actual binary/project name
 5. **Decide what `run` does** using the run ladder below, and write that into the target's help text
-6. Confirm `all: build` is present — the template ships it; don't delete it as redundant
-7. Make makehelp.sh executable: `chmod +x makehelp.sh`
+6. Confirm `all: build docs` is present — the template ships it; don't delete it as redundant
+7. **Adapt the `##@ Docs` section** using the docs ladder below: the API generator, the site build, the preview command
+8. Make makehelp.sh executable: `chmod +x makehelp.sh`
 
 **Path B — Add/modify targets (Makefile exists and follows 2-layer convention):**
-0. **If `all` or `run` is missing, adding it is part of this pass** — not a follow-up. An `all` that depends
-   on anything besides `build` gets normalized now (see `all` below)
+0. **If `all`, `run` or the `##@ Docs` section is missing, adding it is part of this pass** — not a follow-up.
+   An `all` that depends on anything besides `build` and `docs` gets normalized now (see `all` below)
 1. Read the existing Makefile and makehelp.sh
 2. Identify the correct `##@` section for the new target
 3. Add the target with `.PHONY`, `## help text`, and recipe
@@ -60,15 +61,17 @@ The path is chosen **per Makefile**, not per invocation. A repo with a non-confo
 
 **Path C — Migrate existing Makefile (exists but doesn't follow 2-layer convention):**
 1. Read the existing Makefile thoroughly — preserve ALL existing targets and behavior
-2. Reorganize targets into the seven `##@` sections (General, Build, Test, Quality, Install, Development, Cleanup)
+2. Reorganize targets into the eight `##@` sections (General, Build, Test, Quality, Docs, Install, Development, Cleanup)
 3. Add `.PHONY` declarations and `## help text` to every target
 4. Add the `help` target and awk recipe
 5. Extract any inline shell logic >10 lines into a new makehelp.sh
 6. Create makehelp.sh with dispatcher if any logic was extracted
 7. **Add `run` if the Makefile doesn't have one** — the run ladder below picks what it does
-8. **Reconcile `all`**: absent, add `all: build`; present and depending on more than `build`, fold those
-   prerequisites into `build` and reduce `all` to the alias
-9. Verify: every original target still works the same way — `make all` included, which now goes through `build`
+8. **Add the `##@ Docs` section** — existing documentation targets move into it under the `docs-*` names;
+   the docs ladder below fills in what is missing
+9. **Reconcile `all`**: absent, add `all: build docs`; present and depending on anything else, fold those
+   prerequisites into `build` or `docs` and reduce `all` to those two
+10. Verify: every original target still works the same way — `make all` included, which goes through `build` and `docs`
 
 ### Step 3: Validate
 
@@ -76,7 +79,10 @@ Validate **each** Makefile from the Step 1 inventory:
 
 - Run `make help` to verify help output renders correctly
 - Confirm all `##@` sections appear with their targets
-- **Run `make all` and confirm it builds everything**, and that it is the alias, not a second build path
+- **Run `make all` and confirm it builds everything, documentation included**, through `build` and `docs` and nothing else
+- **Run `make docs`** and confirm the output lands in `$(DOCS_OUT)`; run `make docs-check` and confirm it passes on clean docs and fails on a broken relative link
+- **Start `make docs-serve` under a timeout** and confirm it prints its URL and serves a page; confirm `make docs-run` does the same
+- **Run `make clean`** and confirm `$(DOCS_OUT)` is gone and the hand-written docs are untouched
 - **Confirm `run` appears in `make help`, and that its help text names the actual thing it runs** — "Run development version" is not a passing help line
 - **Actually run `make run`.** It must build and reach the software's working state. For a long-running process, start it under a timeout (`timeout 15 make run`) and confirm it reaches its ready line rather than waiting for it to exit; kill it and confirm the terminal is clean
 - If makehelp.sh was created/modified, verify it's executable and the dispatcher covers all delegated targets
@@ -100,24 +106,25 @@ Then **re-print the Step 1 inventory with an outcome on every row** — `migrate
 
 ## The Mantra (3 Rules)
 
-1. **"If it's a build-time operation, it's in make"** — compiling, testing, linting, formatting, installing dev tools
+1. **"If it's a build-time operation, it's in make"** — compiling, testing, linting, formatting, building docs, installing dev tools
 2. **"If it's a runtime operation, it's in the CLI"** — daemon management, service lifecycle, version queries
 3. **"Complex shell logic belongs in makehelp.sh, not inline"** — anything >10 lines, OS branching, multi-step ops
 
-## `make all` — the alias, not a second build path
+## `make all` — everything, through two targets
 
-`build` is this convention's build-everything target and `.DEFAULT_GOAL := help` means bare `make` prints
-help — but GNU convention, CI scripts and `make && make install` habits all type `all`. So **every Makefile
-ships `all` as a one-line alias for `build`**, under `##@ Build`, no recipe:
+All means all: `make all` builds the software and its documentation. `.DEFAULT_GOAL := help` means bare
+`make` prints help — but GNU convention, CI scripts and `make && make install` habits all type `all`. So
+**every Makefile ships `all` with exactly two prerequisites, `build` and `docs`**, under `##@ Build`, no recipe:
 
 ```makefile
 .PHONY: all
-all: build  ## Alias for build — builds everything
+all: build docs  ## Build everything: binaries and documentation
 ```
 
-**Never give `all` prerequisites of its own.** `all: check-tools build` and `all: proto build` are the failure
-mode: `make all` and bare `make` then produce different results and nobody can say which one CI should call.
-Whatever an existing `all` does beyond `build` belongs *in* `build`. One build path, two names for it.
+**Never give `all` a recipe or a third prerequisite.** `all: check-tools build docs` and `all: proto build docs`
+are the failure mode: `make all` then does work that neither `make build` nor `make docs` does, and nobody can
+say which command CI should call. Whatever an existing `all` does beyond those two belongs *in* `build` or
+*in* `docs`. `build` is the one path that builds the software; `docs` is the one path that builds the docs.
 
 `all` is never the `.DEFAULT_GOAL` — `help` is. Help text calling `all` "the default target" is the artifact
 a migration leaves behind most often.
@@ -165,6 +172,42 @@ choice in the target's help text so nobody re-litigates it.
   print the exact command that fixes it. Never a stack trace, never a silent exit 0.
 - **Keep `run` in `##@ Development`** alongside `dev` and `cycle`.
 
+## `make docs` — the eighth section
+
+`##@ Docs` sits between Quality and Install. Every Makefile ships all six targets:
+
+| Target | Depends on | Does |
+|---|---|---|
+| `docs` | `docs-api` | Builds the complete documentation set into `$(DOCS_OUT)` |
+| `docs-api` | — | Generates the API reference from source |
+| `docs-check` | — | Fails on change narration (`doc-guard scan`) and on a relative Markdown link that resolves to no file |
+| `docs-serve` | `docs` | Previews `$(DOCS_OUT)` in the foreground, printing the URL; `Ctrl-C` exits clean |
+| `docs-run` | `docs-serve` | Alias for `docs-serve`, no recipe |
+| `docs-tutorial` | — | Launches `docs/tutorials/run.sh`, the menu the `/tutorial` skill builds |
+
+### The docs ladder — pick the first row that matches the project
+
+| Project shape | `make docs` builds | `make docs-serve` runs |
+|---|---|---|
+| Site generator configured (`mkdocs.yml`, `book.toml`, Sphinx `conf.py`, Docusaurus, Hugo) | The site, into `$(DOCS_OUT)` | The generator's own server |
+| Markdown under `docs/`, no generator | A copy of `docs/` beside the generated API reference | `python3 -m http.server` on `$(DOCS_OUT)` |
+| No `docs/` directory | The API reference alone | `python3 -m http.server` on `$(DOCS_OUT)` |
+
+### Rules
+
+- **Generated output goes to `$(DOCS_OUT)` (`./build/docs`) and nowhere else.** `clean` removes `$(DOCS_OUT)`
+  and never touches `docs/`: hand-written documentation is source.
+- **`check` depends on `docs-check`**, so docs that narrate a change or link to a missing file fail the same
+  gate as a lint error.
+- **`docs-check` runs offline.** It checks relative links only; it never fetches a URL.
+- **`docs-check` skips the narration scan with one line on stderr when `doc-guard` is absent**, and still
+  checks links. It looks for `doc-guard` on `PATH`, then at `~/.claude/hooks/doc-guard`.
+- **`docs-tutorial` fails with the fix** when `docs/tutorials/run.sh` is absent: it names the `/tutorial`
+  skill and exits non-zero. It is in no dependency chain, so nothing else breaks.
+- **`prereqs` installs the documentation tooling** `docs` needs, so `make all` works on a fresh checkout.
+- **Documentation tooling follows the free-and-permissive default**: `go doc`, `cargo doc`, `pdoc`, TypeDoc,
+  MkDocs, mdBook and Sphinx all qualify.
+
 ## Toolchain Adaptation
 
 When creating a Makefile, set the Variables section based on the project's language. Use this table:
@@ -177,6 +220,8 @@ When creating a Makefile, set the Variables section based on the project's langu
 | `FMT_CMD` | `gofmt -w .` | `prettier --write .` | `ruff format .` | `cargo fmt` | `echo "no formatter"` |
 | `BINARY_DIR` | `./bin` | `./dist` | `./dist` | `./target` | `./build` |
 | `COVERAGE_FILE` | `coverage.out` | `coverage/lcov.info` | `htmlcov/` | `tarpaulin-report.html` | `coverage/` |
+| `docs-api` runs | `go doc -all` per package | `typedoc --out` | `pdoc -o` | `cargo doc --no-deps` | `echo "no API reference"` |
+| `DOCS_OUT` | `./build/docs` | `./build/docs` | `./build/docs` | `./build/docs` | `./build/docs` |
 | `CLEAN_EXTRAS` | `vendor` | `node_modules` | `__pycache__ *.egg-info .venv` | `target` | _(none)_ |
 
 For the `build` target recipe, adapt accordingly:
@@ -185,272 +230,13 @@ For the `build` target recipe, adapt accordingly:
 - **Python**: `@$(BUILD_CMD)` (or skip if no build step)
 - **Rust**: `@$(BUILD_CMD) --release` (for production)
 
-Omit sections that don't apply (e.g., no `build-production` for a pure Python library), but keep the `##@` section header with at least one target in each section.
+Omit targets that don't apply (e.g., no `build-production` for a pure Python library), but keep all eight `##@` section headers with at least one target in each. The six `##@ Docs` targets always ship.
 
-## Complete Makefile Template
+## Templates
 
-**Include ALL seven ##@ sections. Adapt commands to the project's toolchain.**
-
-```makefile
-# ============================================================================
-# Project Makefile
-# ============================================================================
-# 2-Layer System: This Makefile defines WHAT to do.
-# Complex logic (>10 lines, OS branching) goes in makehelp.sh (HOW to do it).
-# ============================================================================
-
-.DEFAULT_GOAL := help
-
-# ---------------------------------------------------------------------------
-# Variables — adapt to your language/toolchain (see Toolchain Adaptation table)
-# ---------------------------------------------------------------------------
-
-# Tools
-BUILD_CMD := go build
-TEST_CMD := go test
-LINT_CMD := golangci-lint run
-FMT_CMD := gofmt -w .
-
-# Paths
-BINARY_DIR := ./bin
-COVERAGE_FILE := coverage.out
-
-# Derived
-VERSION := $(shell git describe --tags 2>/dev/null || echo "0.0.0-dev")
-
-# ---------------------------------------------------------------------------
-# Targets
-# ---------------------------------------------------------------------------
-
-##@ General
-
-.PHONY: help
-help:  ## Display this help message
-	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n"} \
-		/^[a-zA-Z_-]+:.*?##/ { printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2 } \
-		/^##@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5) }' $(MAKEFILE_LIST)
-
-.PHONY: prereqs
-prereqs:  ## Check and install prerequisites
-	@./makehelp.sh prereqs
-
-##@ Build
-
-.PHONY: all
-all: build  ## Alias for build — builds everything
-
-.PHONY: build
-build:  ## Build for local platform (debug mode)
-	@$(BUILD_CMD) -o $(BINARY_DIR)/myapp ./cmd/myapp
-
-.PHONY: build-production
-build-production:  ## Build optimized production binaries
-	@./makehelp.sh build-production $(VERSION)
-
-##@ Test
-
-.PHONY: test
-test:  ## Run all tests
-	@$(TEST_CMD) ./...
-
-.PHONY: test-unit
-test-unit:  ## Run unit tests only (fast, no external deps)
-	@$(TEST_CMD) -short ./...
-
-.PHONY: test-integration
-test-integration:  ## Run integration tests (requires infrastructure)
-	@$(TEST_CMD) -run Integration ./...
-
-##@ Quality
-
-.PHONY: lint
-lint:  ## Run linter
-	@$(LINT_CMD) ./...
-
-.PHONY: fmt
-fmt:  ## Format code
-	@$(FMT_CMD)
-
-.PHONY: check
-check: lint test  ## Run lint + test together
-
-##@ Install
-
-.PHONY: install
-install: install-dev  ## Alias for install-dev
-
-.PHONY: install-dev
-install-dev: build  ## Build and install as symlinks (for development)
-	@./makehelp.sh install-dev
-
-.PHONY: install-production
-install-production: build-production  ## Build and install as copies (for production)
-	@./makehelp.sh install-production
-
-.PHONY: uninstall
-uninstall:  ## Remove all installed files
-	@./makehelp.sh uninstall
-
-##@ Development
-
-.PHONY: dev
-dev: fmt test build  ## Format, test, and build
-
-.PHONY: cycle
-cycle: uninstall clean build install  ## Full clean rebuild and install
-
-.PHONY: run
-run: build  ## Run <what this software actually does> (ARGS="..." to pass arguments)
-	@./makehelp.sh run $(ARGS)
-
-##@ Cleanup
-
-.PHONY: clean
-clean:  ## Remove build artifacts
-	@rm -rf $(BINARY_DIR) $(COVERAGE_FILE)
-
-.PHONY: clean-all
-clean-all: clean  ## Deep clean including vendor and cache
-	@rm -rf vendor
-	@$(BUILD_CMD) clean -cache 2>/dev/null || true
-```
-
-## Complete makehelp.sh Template
-
-**Every target that delegates to makehelp.sh must have a matching function and dispatcher entry.**
-
-```bash
-#!/usr/bin/env bash
-set -euo pipefail
-
-# ============================================================================
-# makehelp.sh — Complex logic extracted from Makefile
-# ============================================================================
-# The Makefile defines WHAT; this script implements HOW for anything too
-# complex for inline make recipes (>10 lines, OS branching, multi-step ops).
-# ============================================================================
-
-BINARY_DIR="./bin"
-INSTALL_DIR="${HOME}/.local/bin"
-
-# ---------------------------------------------------------------------------
-# Helper functions
-# ---------------------------------------------------------------------------
-
-check_command() {
-    if ! command -v "$1" &>/dev/null; then
-        echo "Error: $1 is required but not installed" >&2
-        return 1
-    fi
-}
-
-# ---------------------------------------------------------------------------
-# Command functions
-# ---------------------------------------------------------------------------
-
-cmd_prereqs() {
-    echo "Checking prerequisites..."
-    case "$(uname -s)" in
-        Darwin)
-            echo "macOS detected"
-            check_command brew || { echo "Install Homebrew first: https://brew.sh" >&2; exit 1; }
-            # Adapt: replace with your project's toolchain packages
-            brew install go golangci-lint
-            ;;
-        Linux)
-            echo "Linux detected"
-            if command -v apt-get &>/dev/null; then
-                sudo apt-get update && sudo apt-get install -y golang
-            elif command -v dnf &>/dev/null; then
-                sudo dnf install -y golang
-            fi
-            ;;
-        *)
-            echo "Unsupported OS: $(uname -s)" >&2
-            exit 1
-            ;;
-    esac
-    echo "All prerequisites satisfied"
-}
-
-cmd_run() {
-    # `run` = the most common thing this software does (see the run ladder).
-    # Any ARGS the user passed arrive here as "$@" and replace the default invocation.
-    local binary="${BINARY_DIR}/myapp"
-    if [[ ! -x "$binary" ]]; then
-        echo "Error: $binary not found (run 'make build' first)" >&2
-        exit 1
-    fi
-    if [[ $# -gt 0 ]]; then
-        exec "$binary" "$@"
-    fi
-    # Replace with this project's headline invocation — the one the README leads with.
-    exec "$binary" serve --port 8080
-}
-
-cmd_build_production() {
-    local version="${1:-$(git describe --tags 2>/dev/null || echo "0.0.0-dev")}"
-    local ldflags="-s -w -X main.Version=${version}"
-    local platforms=(
-        "darwin/amd64"
-        "darwin/arm64"
-        "linux/amd64"
-        "linux/arm64"
-    )
-
-    for platform in "${platforms[@]}"; do
-        IFS='/' read -r os arch <<< "$platform"
-        output="${BINARY_DIR}/myapp-${os}-${arch}"
-        echo "Building ${output}..."
-        CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -ldflags="${ldflags}" -o "$output" ./cmd/myapp
-    done
-}
-
-cmd_install_dev() {
-    # install-dev creates SYMLINKS so rebuilds work without reinstalling
-    mkdir -p "$INSTALL_DIR"
-    local binary="${BINARY_DIR}/myapp"
-    ln -sf "$(pwd)/${binary}" "${INSTALL_DIR}/myapp"
-    echo "Installed: ${INSTALL_DIR}/myapp -> $(pwd)/${binary} (symlink)"
-}
-
-cmd_install_production() {
-    # install-production COPIES binaries (self-contained, works after source removal)
-    mkdir -p "$INSTALL_DIR"
-    local os arch binary
-    os="$(uname -s | tr '[:upper:]' '[:lower:]')"
-    arch="$(uname -m)"
-    [[ "$arch" == "x86_64" ]] && arch="amd64"
-    [[ "$arch" == "aarch64" ]] && arch="arm64"
-    binary="${BINARY_DIR}/myapp-${os}-${arch}"
-
-    cp -f "$binary" "${INSTALL_DIR}/myapp"
-    chmod +x "${INSTALL_DIR}/myapp"
-    echo "Installed: ${INSTALL_DIR}/myapp (copy)"
-}
-
-cmd_uninstall() {
-    rm -f "${INSTALL_DIR}/myapp"
-    echo "Uninstalled: ${INSTALL_DIR}/myapp"
-}
-
-# ---------------------------------------------------------------------------
-# Dispatcher — one entry per makehelp.sh-delegated target
-# ---------------------------------------------------------------------------
-
-case "${1:-}" in
-    prereqs)            cmd_prereqs ;;
-    run)                shift; cmd_run "$@" ;;
-    build-production)   cmd_build_production "${2:-}" ;;
-    install-dev)        cmd_install_dev ;;
-    install-production) cmd_install_production ;;
-    uninstall)          cmd_uninstall ;;
-    *)
-        echo "Usage: $0 {prereqs|run|build-production|install-dev|install-production|uninstall}" >&2
-        exit 1
-        ;;
-esac
-```
+[TEMPLATES.md](TEMPLATES.md) holds the complete `Makefile` and `makehelp.sh` templates. Read it before Path A or
+Path C, and copy from it: every new or migrated Makefile starts from those two files, with all eight
+`##@` sections and a matching `cmd_function()` and dispatcher entry for every delegated target.
 
 ## Conventions
 
@@ -473,19 +259,21 @@ target-name:  ## Short description  # Help text for this target
 - Reusable logic needed by multiple targets
 
 ### Key Target Relationships
-- `all` is always an **alias** for `build` (via dependency, no recipe, no extra prerequisites)
+- `all` depends on `build` and `docs` and nothing else (no recipe)
 - `install` is always an **alias** for `install-dev` (via dependency, no recipe)
 - `install-dev` depends on `build` (builds first, then symlinks)
 - `install-production` depends on `build-production` (builds optimized, then copies)
 - `run` depends on `build` (always runs current code) and is **mandatory in every Makefile**
-- `check` depends on `lint` and `test` (runs both)
+- `check` depends on `lint`, `test` and `docs-check` (runs all three)
+- `docs` depends on `docs-api`; `docs-serve` depends on `docs`; `docs-run` is an **alias** for `docs-serve`
+- `clean` removes `$(DOCS_OUT)` along with the build artifacts
 - `dev` depends on `fmt`, `test`, `build` (developer workflow chain)
 - `cycle` depends on `uninstall`, `clean`, `build`, `install` (full rebuild)
 - `clean-all` depends on `clean` (extends it)
 
 ## Adding New Targets Checklist
 
-1. Choose the right `##@` section (General, Build, Test, Quality, Install, Development, Cleanup)
+1. Choose the right `##@` section (General, Build, Test, Quality, Docs, Install, Development, Cleanup)
 2. Use `lowercase-with-hyphens` naming
 3. Add `.PHONY` declaration
 4. Add `## Description` help annotation
@@ -494,13 +282,17 @@ target-name:  ## Short description  # Help text for this target
 
 ## Edge Cases
 
-**Empty ##@ section**: Keep the section header even if there's only a placeholder target. All seven sections must appear for consistency. Use a comment like `# No targets yet` only as last resort — prefer adding at least the standard target for that section.
+**Empty ##@ section**: Keep the section header even if there's only a placeholder target. All eight sections must appear for consistency. Use a comment like `# No targets yet` only as last resort — prefer adding at least the standard target for that section.
 
 **Project has no build step** (e.g., pure scripting language): Replace the `build` target recipe with `@echo "No build step required"` but keep the target so `all`, `dev` and `cycle` chains still work.
 
 **Project has no installable binary**: Remove `install-dev`, `install-production`, and `uninstall` target *recipes* but keep stub targets with `@echo "Nothing to install"` so `cycle` doesn't break.
 
-**Multiple binaries**: Add one `build-<name>` target per binary under `##@` Build, and have the main `build` target depend on all of them: `build: build-foo build-bar` — which is what keeps `all` a plain alias. `run` runs the primary binary; each other binary gets `run-<name>`.
+**Multiple binaries**: Add one `build-<name>` target per binary under `##@` Build, and have the main `build` target depend on all of them: `build: build-foo build-bar` — which is what keeps `all` at its two prerequisites. `run` runs the primary binary; each other binary gets `run-<name>`.
+
+**No API to document** (config repo, docs site, shell scripts): `docs-api` keeps its target and echoes `No API reference for this project`, so `docs` and `all` still chain.
+
+**Generated docs the project commits** (an API reference checked in under `docs/`): `docs` still builds into `$(DOCS_OUT)`; a separate `docs-publish` target copies the result into the committed location, so `clean` stays safe.
 
 **Nothing obvious to run** (pure library, config repo, docs site): the run ladder's bottom rows still apply — the canonical example, or the smoke path that proves the thing works, with one line of output saying so. `run` is never omitted and never a no-op echo.
 
@@ -514,7 +306,9 @@ target-name:  ## Short description  # Help text for this target
 
 - **Don't stop at the first Makefile you find** — inventory the whole repo (Step 1). A conforming subproject Makefile does not mean the repo conforms.
 - **Don't silently leave a non-conforming Makefile untouched.** If you have been told not to modify one, honor that — then report it as non-conforming *and name where the constraint came from*: the user's instruction in this session, or the file and line that states it. An "off limits" you cannot source is not a constraint; verify it before letting it block a migration.
-- **Don't ship a Makefile without `all`** — and don't give it prerequisites `build` doesn't have; that splits one build into two commands that disagree
+- **Don't ship a Makefile without `all`** — and don't give it a recipe or a prerequisite besides `build` and `docs`; that makes `make all` do work no other target does
+- **Don't ship a Makefile without the `##@ Docs` section** — all six targets, with `check` depending on `docs-check`
+- **Don't generate docs into `docs/`** — generated output goes to `$(DOCS_OUT)`, the only documentation path `clean` removes
 - **Don't ship a Makefile without `run`** — it's mandatory, and a migration that leaves it out is unfinished
 - **Don't let `run` print a help screen or a version string** — it runs the software doing its actual job
 - **Don't put runtime operations in make** — daemon start/stop, service management, and version queries belong in the CLI
@@ -525,4 +319,5 @@ target-name:  ## Short description  # Help text for this target
 
 ## See Also
 
-- `REFERENCE.md` — Install modes explained, optional targets, worked application example
+- [TEMPLATES.md](TEMPLATES.md) — the complete `Makefile` and `makehelp.sh` templates
+- [REFERENCE.md](REFERENCE.md) — Install modes explained, optional targets, worked application example
