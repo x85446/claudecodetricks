@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""
+docstemplate — stamp the master docs/ layout into a repo and keep it true.
+
+manifest.tsv, beside this file, names every path of the layout and its mode:
+
+    link   a symlink in the repo that points into docstemplate/docs
+    copy   copied once when absent, then owned by the repo
+    dir    a directory the repo fills; the template holds nothing for it
+
+Output is machine-first: silent on success, one tab-separated fact per line,
+no colour. Exit 0 means conforming, 1 means a problem was printed, 2 is usage.
+"""
+
+import filecmp
+import os
+import shutil
+import sys
+
+USAGE = """\
+usage: docstemplate <noun> <verb> [operands] [--flags anywhere]
+
+  manifest check            validate manifest.tsv against the template tree
+  repo status <repo>        report every path that departs from the manifest
+  repo apply <repo>         link, copy and create what the manifest names
+
+flags:
+  --docs <dir>       docs directory inside the repo (default: docs)
+  --template <dir>   template root holding manifest.tsv and docs/
+  --dry-run          apply: print the actions, change nothing
+  --force            apply: repoint a symlink that points elsewhere
+  -v, --verbose      also print the paths that conform
+  -h, --help         this text
+"""
+
+MODES = ("link", "copy", "dir")
+IGNORED = {".DS_Store"}
+KEEP = ".gitkeep"
+
+
+class Usage(Exception):
+    pass
+
+
+# ── arguments ────────────────────────────────────────────────────────────────
+
+
+def parse(argv):
+    """Flags parse in every position; `--` ends flag parsing."""
+    opts = {"docs": "docs", "template": None, "dry_run": False, "force": False,
+            "verbose": False, "help": False}
+    takes_value = {"--docs": "docs", "--template": "template"}
+    switches = {"--dry-run": "dry_run", "--force": "force", "--verbose": "verbose",
+                "-v": "verbose", "--help": "help", "-h": "help"}
+    words, i = [], 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--":
+            words.extend(argv[i + 1:])
+            break
+        name, eq, value = arg.partition("=")
+        if name in takes_value:
+            if not eq:
+                i += 1
+                if i >= len(argv):
+                    raise Usage(f"{name} needs a value")
+                value = argv[i]
+            opts[takes_value[name]] = value
+        elif arg in switches:
+            opts[switches[arg]] = True
+        elif arg.startswith("-") and arg != "-":
+            raise Usage(f"unknown flag {arg}")
+        else:
+            words.append(arg)
+        i += 1
+    return opts, words
+
+
+# ── manifest ─────────────────────────────────────────────────────────────────
+
+
+class Row:
+    def __init__(self, path, mode, line):
+        self.path, self.mode, self.line = path, mode, line
+        self.is_dir = path.endswith("/")
+        self.rel = path.rstrip("/")
+
+
+def load_manifest(root):
+    """Return (rows, problems). Problems are `kind<TAB>detail` strings."""
+    path = os.path.join(root, "manifest.tsv")
+    rows, problems, seen, header = [], [], set(), False
+    try:
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except OSError as err:
+        return [], [f"no-manifest\t{path}\t{err.strerror}"]
+    for number, raw in enumerate(lines, 1):
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        cells = raw.split("\t")
+        if not header:
+            header = True
+            if cells != ["path", "mode"]:
+                problems.append(f"bad-header\tline {number}\texpected path<TAB>mode")
+            continue
+        if len(cells) != 2:
+            problems.append(f"bad-row\tline {number}\texpected 2 columns, got {len(cells)}")
+            continue
+        rel, mode = cells
+        parts = rel.rstrip("/").split("/")
+        if not rel or rel.startswith("/") or "" in parts or ".." in parts or "." in parts:
+            problems.append(f"bad-path\tline {number}\t{rel}")
+            continue
+        if mode not in MODES:
+            problems.append(f"bad-mode\tline {number}\t{rel}\t{mode}")
+            continue
+        if mode == "dir" and not rel.endswith("/"):
+            problems.append(f"bad-path\tline {number}\t{rel}\ta dir row ends with /")
+            continue
+        if rel.rstrip("/") in seen:
+            problems.append(f"duplicate\tline {number}\t{rel}")
+            continue
+        seen.add(rel.rstrip("/"))
+        rows.append(Row(rel, mode, number))
+    if not header:
+        problems.append("bad-header\tmanifest.tsv\tno header row")
+    return rows, problems
+
+
+def template_files(docs):
+    found = []
+    for base, dirs, files in os.walk(docs):
+        dirs.sort()
+        for name in sorted(files):
+            if name not in IGNORED:
+                found.append(os.path.relpath(os.path.join(base, name), docs))
+    return found
+
+
+def check_manifest(root):
+    """Every row resolves in the template, and every template file has a row."""
+    rows, problems = load_manifest(root)
+    docs = os.path.join(root, "docs")
+    owners = [r for r in rows if r.mode in ("link", "copy")]
+    for row in rows:
+        source = os.path.join(docs, row.rel)
+        for other in owners:
+            if other is not row and other.is_dir and row.rel.startswith(other.rel + "/"):
+                problems.append(f"nested\tline {row.line}\t{row.path}\tinside {other.path}")
+        if row.mode == "dir":
+            if os.path.lexists(source) and not os.path.isdir(source):
+                problems.append(f"not-dir\tline {row.line}\t{row.path}")
+            continue
+        if not os.path.lexists(source):
+            problems.append(f"no-source\tline {row.line}\t{row.path}")
+        elif os.path.islink(source):
+            problems.append(f"source-is-link\tline {row.line}\t{row.path}")
+        elif os.path.isdir(source) != row.is_dir:
+            want = "a directory" if row.is_dir else "a file"
+            problems.append(f"wrong-type\tline {row.line}\t{row.path}\tthe row names {want}")
+    for rel in template_files(docs):
+        covered = any(rel == o.rel or (o.is_dir and rel.startswith(o.rel + "/")) for o in owners)
+        if not covered:
+            problems.append(f"unlisted\t{rel}")
+    return rows, problems
+
+
+# ── repo state ───────────────────────────────────────────────────────────────
+
+
+def same_tree(a, b):
+    """True when two files, or two directory trees, hold the same bytes."""
+    if os.path.isdir(a) != os.path.isdir(b):
+        return False
+    if not os.path.isdir(a):
+        return filecmp.cmp(a, b, shallow=False)
+    names_a = sorted(n for n in os.listdir(a) if n not in IGNORED)
+    names_b = sorted(n for n in os.listdir(b) if n not in IGNORED)
+    if names_a != names_b:
+        return False
+    return all(same_tree(os.path.join(a, n), os.path.join(b, n)) for n in names_a)
+
+
+def state(row, source, target):
+    """One word for how the repo path stands against its row."""
+    exists = os.path.lexists(target)
+    link = os.path.islink(target)
+    if row.mode == "link":
+        if not exists:
+            return "missing"
+        if not link:
+            return "identical" if same_tree(source, target) else "differs"
+        if not os.path.exists(target):
+            return "dangling"
+        return "ok" if os.path.realpath(target) == os.path.realpath(source) else "wrong-target"
+    if not exists:
+        return "missing"
+    if link:
+        return "is-link"
+    if row.mode == "dir" and not os.path.isdir(target):
+        return "not-dir"
+    if row.mode == "copy" and os.path.isdir(target) != row.is_dir:
+        return "wrong-type"
+    return "ok"
+
+
+def link_value(source, target):
+    """A relative link, so it survives a different home directory."""
+    parent = os.path.realpath(os.path.dirname(target))
+    return os.path.relpath(os.path.realpath(source), parent)
+
+
+def repo_docs(repo, opts):
+    if not os.path.isdir(repo):
+        raise Usage(f"not a directory: {repo}")
+    return os.path.join(repo, opts["docs"])
+
+
+def cmd_status(root, repo, opts):
+    rows, problems = check_manifest(root)
+    if problems:
+        print("\n".join(problems))
+        return 1
+    docs, bad = repo_docs(repo, opts), 0
+    for row in rows:
+        found = state(row, os.path.join(root, "docs", row.rel), os.path.join(docs, row.rel))
+        if found != "ok":
+            bad += 1
+            print(f"{found}\t{row.mode}\t{row.path}")
+        elif opts["verbose"]:
+            print(f"ok\t{row.mode}\t{row.path}")
+    return 1 if bad else 0
+
+
+def make_link(source, target, dry):
+    if not dry:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        os.symlink(link_value(source, target), target)
+
+
+def remove(target):
+    if os.path.isdir(target) and not os.path.islink(target):
+        shutil.rmtree(target)
+    else:
+        os.unlink(target)
+
+
+def cmd_apply(root, repo, opts):
+    rows, problems = check_manifest(root)
+    if problems:
+        print("\n".join(problems))
+        return 1
+    docs, dry, bad = repo_docs(repo, opts), opts["dry_run"], 0
+    for row in rows:
+        source = os.path.join(root, "docs", row.rel)
+        target = os.path.join(docs, row.rel)
+        found = state(row, source, target)
+        action = None
+        if found == "ok":
+            action = "ok" if opts["verbose"] else None
+        elif row.mode == "link" and found == "missing":
+            make_link(source, target, dry)
+            action = "linked"
+        elif row.mode == "link" and found == "identical":
+            # The repo's copy holds the template's bytes, so the link loses nothing.
+            if not dry:
+                remove(target)
+            make_link(source, target, dry)
+            action = "adopted"
+        elif row.mode == "link" and found in ("wrong-target", "dangling") and opts["force"]:
+            if not dry:
+                os.unlink(target)
+            make_link(source, target, dry)
+            action = "relinked"
+        elif row.mode == "copy" and found == "missing":
+            if not dry:
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                if row.is_dir:
+                    shutil.copytree(source, target, ignore=shutil.ignore_patterns(*IGNORED))
+                else:
+                    shutil.copyfile(source, target)
+            action = "copied"
+        elif row.mode == "dir" and found == "missing":
+            if not dry:
+                os.makedirs(target, exist_ok=True)
+                # git tracks no empty directory; the marker keeps this one in a clone.
+                open(os.path.join(target, KEEP), "a", encoding="utf-8").close()
+            action = "created"
+        else:
+            bad += 1
+            action = found
+        if action:
+            print(f"{action}\t{row.mode}\t{row.path}")
+    return 1 if bad else 0
+
+
+def cmd_check(root, opts):
+    rows, problems = check_manifest(root)
+    if problems:
+        print("\n".join(problems))
+        return 1
+    if opts["verbose"]:
+        for row in rows:
+            print(f"ok\t{row.mode}\t{row.path}")
+    return 0
+
+
+def main(argv):
+    try:
+        opts, words = parse(argv)
+        if opts["help"] or not words:
+            sys.stdout.write(USAGE)
+            return 0 if opts["help"] else 2
+        root = opts["template"] or os.path.dirname(os.path.realpath(__file__))
+        if words == ["manifest", "check"]:
+            return cmd_check(root, opts)
+        if words[:2] in (["repo", "status"], ["repo", "apply"]):
+            if len(words) != 3:
+                raise Usage(f"{' '.join(words[:2])} takes one repo path")
+            run = cmd_status if words[1] == "status" else cmd_apply
+            return run(root, words[2], opts)
+        raise Usage(f"unknown command: {' '.join(words)}")
+    except Usage as err:
+        sys.stderr.write(f"docstemplate: {err}\n\n{USAGE}")
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
