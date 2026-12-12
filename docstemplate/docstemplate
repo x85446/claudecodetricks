@@ -1,45 +1,75 @@
 #!/usr/bin/env python3
 """
-docstemplate — stamp the master docs/ layout into a repo and keep it true.
+docstemplate — keep the shared docs/ layout of every repo merged with the master.
 
 manifest.tsv, beside this file, names every path of the layout and its mode:
 
-    link   a symlink in the repo that points into docstemplate/docs
+    sync   real files in every repo, merged both ways with the master
     copy   copied once when absent, then owned by the repo
     dir    a directory the repo fills; the template holds nothing for it
 
+The master is the template as committed on the template repo's default branch.
+Each repo records, per shared file, the master version it last synced to; that
+version is the base of the next three-way merge.
+
 Output is machine-first: silent on success, one tab-separated fact per line,
-no colour. Exit 0 means conforming, 1 means a problem was printed, 2 is usage.
+no colour. Exit 0 means nothing is open, 1 means a problem was printed, 2 is
+usage.
 """
 
-import filecmp
+import hashlib
+import io
 import os
 import shutil
+import subprocess
 import sys
+import tarfile
+import tempfile
 
 USAGE = """\
 usage: docstemplate <noun> <verb> [operands] [--flags anywhere]
 
   manifest check            validate manifest.tsv against the template tree
-  repo status <repo>        report every path that departs from the manifest
-  repo apply <repo>         link, copy and create what the manifest names,
-                            and remove links the manifest has no row for
+  repo status <repo>        report how a working tree departs from the master
+  repo pull <repo>          bring a working tree up to the master, merging its edits
+  repo register <repo>      add a repo to the registry the hub syncs
+  repo list                 print the registry
+  hub sync                  collect every repo's edits into the master, then
+                            bring the repos that changed up to it
+  hub conflicts             print the conflicts the last hub sync left open
+  hub resolve <repo> <path> let the master's version replace a conflicting copy
 
 flags:
-  --docs <dir>       docs directory inside the repo (default: docs)
+  --all              hub sync: also bring idle repos up to the master
+  --only <repo>      hub sync: limit the run to this repo (repeatable)
+  --land <how>       hub sync: pr (default), push or branch
+  --dry-run          print the actions, change nothing
+  --docs <dir>       docs directory inside a repo (default: docs)
+  --ref <ref>        master version to read: a git ref, or worktree
   --template <dir>   template root holding manifest.tsv and docs/
-  --dry-run          apply: print the actions, change nothing
-  --force            apply: repoint a symlink that points elsewhere
-  -v, --verbose      also print the paths that conform
+  --home <dir>       registry and conflict queue (default: ~/.claude/docstemplate)
+  -v, --verbose      also print what conforms
   -h, --help         this text
 """
 
-MODES = ("link", "copy", "dir")
+MODES = ("sync", "copy", "dir")
 IGNORED = {".DS_Store"}
 KEEP = ".gitkeep"
+STAMP = ".docstemplate.tsv"
+STAMP_HEAD = (
+    "# Written by docstemplate. Each line names a shared file and the git blob\n"
+    "# hash of the master version it last synced to.\n"
+)
+COLLECT_BRANCH = "docstemplate/collect"
+SYNC_BRANCH = "docstemplate/sync"
+ABSENT = "-"
 
 
 class Usage(Exception):
+    pass
+
+
+class Fail(Exception):
     pass
 
 
@@ -48,10 +78,11 @@ class Usage(Exception):
 
 def parse(argv):
     """Flags parse in every position; `--` ends flag parsing."""
-    opts = {"docs": "docs", "template": None, "dry_run": False, "force": False,
-            "verbose": False, "help": False}
-    takes_value = {"--docs": "docs", "--template": "template"}
-    switches = {"--dry-run": "dry_run", "--force": "force", "--verbose": "verbose",
+    opts = {"docs": "docs", "template": None, "ref": None, "home": None, "land": "pr",
+            "only": [], "all": False, "dry_run": False, "verbose": False, "help": False}
+    takes_value = {"--docs": "docs", "--template": "template", "--ref": "ref",
+                   "--home": "home", "--land": "land", "--only": "only"}
+    switches = {"--all": "all", "--dry-run": "dry_run", "--verbose": "verbose",
                 "-v": "verbose", "--help": "help", "-h": "help"}
     words, i = [], 0
     while i < len(argv):
@@ -66,7 +97,11 @@ def parse(argv):
                 if i >= len(argv):
                     raise Usage(f"{name} needs a value")
                 value = argv[i]
-            opts[takes_value[name]] = value
+            key = takes_value[name]
+            if isinstance(opts[key], list):
+                opts[key].append(value)
+            else:
+                opts[key] = value
         elif arg in switches:
             opts[switches[arg]] = True
         elif arg.startswith("-") and arg != "-":
@@ -74,7 +109,125 @@ def parse(argv):
         else:
             words.append(arg)
         i += 1
+    if opts["land"] not in ("pr", "push", "branch"):
+        raise Usage(f"--land takes pr, push or branch, not {opts['land']}")
     return opts, words
+
+
+# ── git ──────────────────────────────────────────────────────────────────────
+
+
+def run(cmd, cwd=None, check=True):
+    done = subprocess.run(cmd, cwd=cwd, capture_output=True, check=False)
+    if check and done.returncode:
+        detail = done.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise Fail(f"{' '.join(cmd[:4])}: {detail[-1] if detail else 'failed'}")
+    return done
+
+
+def git(cwd, *args, check=True):
+    return run(["git", "-C", cwd, *args], check=check)
+
+
+def git_out(cwd, *args):
+    done = git(cwd, *args, check=False)
+    return done.stdout.decode("utf-8", "replace").strip() if done.returncode == 0 else ""
+
+
+def toplevel(path):
+    return git_out(path, "rev-parse", "--show-toplevel") if os.path.isdir(path) else ""
+
+
+def default_branch(top):
+    head = git_out(top, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+    if head.startswith("origin/"):
+        return head[len("origin/"):]
+    for name in ("main", "master"):
+        if git_out(top, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{name}"):
+            return name
+    return ""
+
+
+def blob_hash(data):
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def load_blob(sha, tops):
+    """A base version, from whichever repo still holds it."""
+    for top in tops:
+        if top:
+            done = git(top, "cat-file", "blob", sha, check=False)
+            if done.returncode == 0:
+                return done.stdout
+    return None
+
+
+def merge3(ours, base, theirs):
+    """Three-way merge of one file. Returns the merged bytes, or None on conflict."""
+    with tempfile.TemporaryDirectory() as tmp:
+        names = []
+        for name, data in (("ours", ours), ("base", base), ("theirs", theirs)):
+            names.append(os.path.join(tmp, name))
+            with open(names[-1], "wb") as handle:
+                handle.write(data)
+        done = run(["git", "merge-file", "-p", *names], cwd=tmp, check=False)
+        return done.stdout if done.returncode == 0 else None
+
+
+# ── the master ───────────────────────────────────────────────────────────────
+
+
+def locate(opts):
+    """Return (root, top, prefix): the template root and the git repo it sits in."""
+    root = os.path.realpath(opts["template"] or os.path.dirname(os.path.realpath(__file__)))
+    top = toplevel(root)
+    top = os.path.realpath(top) if top else ""
+    return root, top, os.path.relpath(root, top) if top else ""
+
+
+def master_ref(top, opts):
+    if opts["ref"]:
+        return opts["ref"]
+    if not top:
+        return "worktree"
+    branch = default_branch(top)
+    if branch:
+        return f"origin/{branch}"
+    return "HEAD" if git_out(top, "rev-parse", "--verify", "--quiet", "HEAD") else "worktree"
+
+
+def export(top, prefix, ref, into):
+    """Write the template as committed at `ref` under `into`; return its root."""
+    spec = [] if prefix == "." else ["--", prefix]
+    done = git(top, "archive", "--format=tar", ref, *spec)
+    with tarfile.open(fileobj=io.BytesIO(done.stdout)) as tar:
+        try:
+            tar.extractall(into, filter="data")
+        except TypeError:
+            tar.extractall(into)
+    return os.path.normpath(os.path.join(into, prefix))
+
+
+class MasterView:
+    """The master's manifest and docs at one version, as a directory."""
+
+    def __init__(self, opts):
+        self.root, self.top, self.prefix = locate(opts)
+        self.ref = master_ref(self.top, opts)
+        self.tmp = None
+
+    def __enter__(self):
+        if self.ref == "worktree":
+            self.dir = self.root
+        else:
+            self.tmp = tempfile.mkdtemp(prefix="docstemplate-")
+            self.dir = export(self.top, self.prefix, self.ref, self.tmp)
+        self.docs = os.path.join(self.dir, "docs")
+        return self
+
+    def __exit__(self, *exc):
+        if self.tmp:
+            shutil.rmtree(self.tmp, ignore_errors=True)
 
 
 # ── manifest ─────────────────────────────────────────────────────────────────
@@ -129,13 +282,15 @@ def load_manifest(root):
     return rows, problems
 
 
-def template_files(docs):
+def walk_files(base):
+    """Relative paths of the regular files under `base`. Symlinks are skipped."""
     found = []
-    for base, dirs, files in os.walk(docs):
-        dirs.sort()
+    for here, dirs, files in os.walk(base):
+        dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(here, d)))
         for name in sorted(files):
-            if name not in IGNORED:
-                found.append(os.path.relpath(os.path.join(base, name), docs))
+            full = os.path.join(here, name)
+            if name not in IGNORED and not os.path.islink(full):
+                found.append(os.path.relpath(full, base))
     return found
 
 
@@ -143,7 +298,7 @@ def check_manifest(root):
     """Every row resolves in the template, and every template file has a row."""
     rows, problems = load_manifest(root)
     docs = os.path.join(root, "docs")
-    owners = [r for r in rows if r.mode in ("link", "copy")]
+    owners = [r for r in rows if r.mode in ("sync", "copy")]
     for row in rows:
         source = os.path.join(docs, row.rel)
         for other in owners:
@@ -160,44 +315,176 @@ def check_manifest(root):
         elif os.path.isdir(source) != row.is_dir:
             want = "a directory" if row.is_dir else "a file"
             problems.append(f"wrong-type\tline {row.line}\t{row.path}\tthe row names {want}")
-    for rel in template_files(docs):
-        covered = any(rel == o.rel or (o.is_dir and rel.startswith(o.rel + "/")) for o in owners)
-        if not covered:
-            problems.append(f"unlisted\t{rel}")
+    if os.path.isdir(docs):
+        for rel in walk_files(docs):
+            if not any(rel == o.rel or (o.is_dir and rel.startswith(o.rel + "/")) for o in owners):
+                problems.append(f"unlisted\t{rel}")
     return rows, problems
 
 
-# ── repo state ───────────────────────────────────────────────────────────────
+# ── stamp ────────────────────────────────────────────────────────────────────
 
 
-def same_tree(a, b):
-    """True when two files, or two directory trees, hold the same bytes."""
-    if os.path.isdir(a) != os.path.isdir(b):
-        return False
-    if not os.path.isdir(a):
-        return filecmp.cmp(a, b, shallow=False)
-    names_a = sorted(n for n in os.listdir(a) if n not in IGNORED)
-    names_b = sorted(n for n in os.listdir(b) if n not in IGNORED)
-    if names_a != names_b:
-        return False
-    return all(same_tree(os.path.join(a, n), os.path.join(b, n)) for n in names_a)
+def load_stamp(docs):
+    stamp = {}
+    try:
+        with open(os.path.join(docs, STAMP), encoding="utf-8") as handle:
+            for raw in handle.read().splitlines():
+                cells = raw.split("\t")
+                if len(cells) == 2 and not raw.startswith("#"):
+                    stamp[cells[0]] = cells[1]
+    except OSError:
+        pass
+    return stamp
 
 
-def state(row, source, target):
-    """One word for how the repo path stands against its row."""
-    exists = os.path.lexists(target)
-    link = os.path.islink(target)
-    if row.mode == "link":
-        if not exists:
-            return "missing"
-        if not link:
-            return "identical" if same_tree(source, target) else "differs"
-        if not os.path.exists(target):
-            return "dangling"
-        return "ok" if os.path.realpath(target) == os.path.realpath(source) else "wrong-target"
-    if not exists:
+def save_stamp(docs, stamp):
+    path = os.path.join(docs, STAMP)
+    if not stamp:
+        if os.path.exists(path):
+            os.unlink(path)
+        return
+    os.makedirs(docs, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(STAMP_HEAD)
+        for rel in sorted(stamp):
+            handle.write(f"{rel}\t{stamp[rel]}\n")
+
+
+# ── the merge plan ───────────────────────────────────────────────────────────
+
+
+class Item:
+    """One shared file: the master's bytes, the repo's bytes, and the verdict."""
+
+    def __init__(self, rel, master, repo, base):
+        self.rel, self.master, self.repo, self.base = rel, master, repo, base
+        self.kind, self.merged, self.reason = "ok", None, ""
+        self.override = None
+        self.after = repo  # what the repo holds once the verdict is carried out
+
+
+def read(path):
+    with open(path, "rb") as handle:
+        return handle.read()
+
+
+def write(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as handle:
+        handle.write(data)
+
+
+def remove_file(path, stop):
+    os.unlink(path)
+    here = os.path.dirname(path)
+    while here != stop and os.path.isdir(here) and not os.listdir(here):
+        os.rmdir(here)
+        here = os.path.dirname(here)
+
+
+def template_link(path, rel):
+    """True when `path` is a symlink that points at this layout path in a template."""
+    return os.readlink(path).replace(os.sep, "/").rstrip("/").endswith("docstemplate/docs/" + rel)
+
+
+def decide(item, tops):
+    """Set item.kind from the three versions of one file."""
+    master, repo, base = item.master, item.repo, item.base
+    hm = blob_hash(master) if master is not None else None
+    hr = blob_hash(repo) if repo is not None else None
+    if master is None and repo is None:
+        item.kind = "gone"
+    elif hm == hr:
+        item.kind = "ok"
+    elif repo is None:
+        item.kind = "add" if base is None else "removed"
+    elif master is None:
+        if base is None:
+            item.kind = "new"
+        elif hr == base:
+            item.kind = "delete"
+        else:
+            item.kind, item.reason = "conflict", "edited here, deleted in the master"
+    elif base is None:
+        item.kind, item.reason = "conflict", "no base version"
+    elif hr == base:
+        item.kind = "update"
+    elif hm == base:
+        item.kind = "edited"
+    else:
+        old = load_blob(base, tops)
+        item.merged = merge3(repo, old, master) if old is not None else None
+        if item.merged is None:
+            item.kind = "conflict"
+            item.reason = "both sides changed the same lines" if old is not None else "base version not found"
+        else:
+            item.kind = "merged"
+
+
+def survey(rows, mdocs, rdocs, stamp, tops, overrides=()):
+    """Return (items, problems, links) for every sync row.
+
+    `links` are symlinks into a template that stand where real files belong."""
+    items, problems, links = [], [], []
+    for row in (r for r in rows if r.mode == "sync"):
+        source, target = os.path.join(mdocs, row.rel), os.path.join(rdocs, row.rel)
+        linked = False
+        if os.path.islink(target):
+            if not template_link(target, row.rel):
+                problems.append(f"is-link\tsync\t{row.path}")
+                continue
+            links.append(target)
+            linked = True
+        elif os.path.lexists(target) and os.path.isdir(target) != row.is_dir:
+            problems.append(f"wrong-type\tsync\t{row.path}")
+            continue
+        if row.is_dir:
+            in_master = set(walk_files(source)) if os.path.isdir(source) else set()
+            in_repo = set() if linked or not os.path.isdir(target) else set(walk_files(target))
+            under = {rel[len(row.rel) + 1:] for rel in stamp if rel.startswith(row.rel + "/")}
+            names = sorted(os.path.join(row.rel, n) for n in in_master | in_repo | under)
+        else:
+            names = [row.rel]
+        for rel in names:
+            mpath, rpath = os.path.join(mdocs, rel), os.path.join(rdocs, rel)
+            master = read(mpath) if os.path.isfile(mpath) else None
+            present = not linked and os.path.isfile(rpath) and not os.path.islink(rpath)
+            repo = read(rpath) if present else None
+            item = Item(rel, master, repo, stamp.get(rel))
+            decide(item, tops)
+            if item.kind in ("conflict", "removed"):
+                mark = (rel, blob_hash(repo) if repo is not None else ABSENT)
+                if mark in overrides:
+                    # The hub ruled that the master's version stands.
+                    item.override = mark
+                    if master is None:
+                        item.kind = "delete"
+                    else:
+                        item.kind = "add" if repo is None else "update"
+            items.append(item)
+    return items, problems, links
+
+
+def next_stamp(items, stamp):
+    """The stamp once the repo holds each item's `after` bytes."""
+    fresh = {}
+    for item in items:
+        if item.master is not None and item.after == item.master:
+            fresh[item.rel] = blob_hash(item.master)
+        elif item.kind == "merged" and item.after == item.merged:
+            # The copy carries edits on top of this master version.
+            fresh[item.rel] = blob_hash(item.master)
+        elif item.rel in stamp and not (item.master is None and item.after is None):
+            fresh[item.rel] = stamp[item.rel]
+    return fresh
+
+
+def plain_state(row, target):
+    """How a copy or dir path stands in the repo."""
+    if not os.path.lexists(target):
         return "missing"
-    if link:
+    if os.path.islink(target):
         return "is-link"
     if row.mode == "dir" and not os.path.isdir(target):
         return "not-dir"
@@ -206,30 +493,132 @@ def state(row, source, target):
     return "ok"
 
 
-def link_value(source, target):
-    """A relative link, so it survives a different home directory."""
-    parent = os.path.realpath(os.path.dirname(target))
-    return os.path.relpath(os.path.realpath(source), parent)
+def pull_tree(rows, mdocs, rdocs, tops, dry, overrides=()):
+    """Bring a repo's docs up to the master. Returns (events, open, used overrides)."""
+    stamp = load_stamp(rdocs)
+    items, problems, links = survey(rows, mdocs, rdocs, stamp, tops, overrides)
+    events, open_items, used = [], list(problems), []
+    if not dry:
+        for link in links:
+            os.unlink(link)
+    for item in items:
+        if item.kind in ("add", "update"):
+            item.after = item.master
+            events.append(("added" if item.kind == "add" else "updated", item.rel))
+        elif item.kind == "merged":
+            item.after = item.merged
+            events.append(("merged", item.rel))
+        elif item.kind == "delete":
+            item.after = None
+            events.append(("deleted", item.rel))
+        elif item.kind == "conflict":
+            open_items.append(f"conflict\tsync\t{item.rel}\t{item.reason}")
+            continue
+        elif item.kind == "removed":
+            open_items.append(f"removed\tsync\t{item.rel}")
+            continue
+        else:
+            if item.kind in ("edited", "new"):
+                events.append((item.kind, item.rel))
+            continue
+        if item.override:
+            used.append(item.override)
+        if not dry:
+            path = os.path.join(rdocs, item.rel)
+            if item.after is None:
+                remove_file(path, rdocs)
+            else:
+                write(path, item.after)
+    for row in (r for r in rows if r.mode != "sync"):
+        target = os.path.join(rdocs, row.rel)
+        found = plain_state(row, target)
+        if found == "missing":
+            if not dry:
+                if row.mode == "dir":
+                    os.makedirs(target, exist_ok=True)
+                    # git tracks no empty directory; the marker keeps this one in a clone.
+                    open(os.path.join(target, KEEP), "a", encoding="utf-8").close()
+                elif row.is_dir:
+                    shutil.copytree(os.path.join(mdocs, row.rel), target,
+                                    ignore=shutil.ignore_patterns(*IGNORED))
+                else:
+                    write(target, read(os.path.join(mdocs, row.rel)))
+            events.append(("created" if row.mode == "dir" else "copied", row.path))
+        elif found != "ok":
+            open_items.append(f"{found}\t{row.mode}\t{row.path}")
+    if not dry:
+        fresh = next_stamp(items, stamp)
+        if fresh != stamp:
+            save_stamp(rdocs, fresh)
+    return events, open_items, used
 
 
-def orphans(root, docs, rows):
-    """Symlinks in the repo that point into the template and have no row.
+def collect_tree(rows, mdocs, rdocs, tops, overrides=()):
+    """Take a repo's edits into the master tree. Returns (events, conflicts, behind)."""
+    items, problems, _ = survey(rows, mdocs, rdocs, load_stamp(rdocs), tops, overrides)
+    events, conflicts, behind = [], [], 0
+    for item in items:
+        path = os.path.join(mdocs, item.rel)
+        if item.kind in ("edited", "new"):
+            events.append(("collected", item.rel))
+            write(path, item.repo)
+        elif item.kind == "merged":
+            events.append(("merged", item.rel))
+            write(path, item.merged)
+        elif item.kind in ("conflict", "removed"):
+            mark = blob_hash(item.repo) if item.repo is not None else ABSENT
+            conflicts.append((item.rel, item.reason or "removed in the repo", mark))
+        elif item.kind in ("add", "update", "delete"):
+            behind += 1
+    for problem in problems:
+        kind, _, path = problem.split("\t")
+        conflicts.append((path, kind, ABSENT))
+    return events, conflicts, behind
 
-    A path the manifest drops or renames leaves one behind in every repo."""
-    home = os.path.realpath(os.path.join(root, "docs"))
-    linked = {row.rel for row in rows}
-    found = []
-    for base, dirs, files in os.walk(docs):
-        dirs.sort()
-        for name in sorted(dirs + files):
-            path = os.path.join(base, name)
-            if not os.path.islink(path):
-                continue
-            aim = os.path.realpath(os.path.join(os.path.realpath(base), os.readlink(path)))
-            rel = os.path.relpath(path, docs)
-            if (aim == home or aim.startswith(home + os.sep)) and rel not in linked:
-                found.append(rel)
-    return found
+
+# ── registry and conflict queue ──────────────────────────────────────────────
+
+
+def display(path):
+    full = os.path.realpath(os.path.expanduser(path))
+    user = os.path.realpath(os.path.expanduser("~"))
+    return "~" + full[len(user):] if full == user or full.startswith(user + os.sep) else full
+
+
+class Home:
+    """The registry of repos and the conflict queue. It lives outside every repo."""
+
+    def __init__(self, opts):
+        self.dir = os.path.expanduser(opts["home"] or os.environ.get("DOCSTEMPLATE_HOME")
+                                      or "~/.claude/docstemplate")
+
+    def rows(self, name):
+        try:
+            with open(os.path.join(self.dir, name), encoding="utf-8") as handle:
+                return [line.split("\t") for line in handle.read().splitlines()
+                        if line.strip() and not line.startswith("#")]
+        except OSError:
+            return []
+
+    def save(self, name, rows):
+        os.makedirs(self.dir, exist_ok=True)
+        with open(os.path.join(self.dir, name), "w", encoding="utf-8") as handle:
+            handle.writelines("\t".join(row) + "\n" for row in rows)
+
+    def repos(self):
+        return [row[0] for row in self.rows("repos.tsv")]
+
+    def overrides(self, key):
+        return {(row[1], row[2]) for row in self.rows("resolved.tsv") if row[0] == key}
+
+    def consume(self, key, used):
+        gone = {(key, rel, mark) for rel, mark in used}
+        if gone:
+            self.save("resolved.tsv", [row for row in self.rows("resolved.tsv")
+                                       if tuple(row[:3]) not in gone])
+
+
+# ── commands on one working tree ─────────────────────────────────────────────
 
 
 def repo_docs(repo, opts):
@@ -238,94 +627,10 @@ def repo_docs(repo, opts):
     return os.path.join(repo, opts["docs"])
 
 
-def cmd_status(root, repo, opts):
-    rows, problems = check_manifest(root)
-    if problems:
-        print("\n".join(problems))
-        return 1
-    docs, bad = repo_docs(repo, opts), 0
-    for row in rows:
-        found = state(row, os.path.join(root, "docs", row.rel), os.path.join(docs, row.rel))
-        if found != "ok":
-            bad += 1
-            print(f"{found}\t{row.mode}\t{row.path}")
-        elif opts["verbose"]:
-            print(f"ok\t{row.mode}\t{row.path}")
-    for rel in orphans(root, docs, rows):
-        bad += 1
-        print(f"orphan\tlink\t{rel}")
-    return 1 if bad else 0
-
-
-def make_link(source, target, dry):
-    if not dry:
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        os.symlink(link_value(source, target), target)
-
-
-def remove(target):
-    if os.path.isdir(target) and not os.path.islink(target):
-        shutil.rmtree(target)
-    else:
-        os.unlink(target)
-
-
-def cmd_apply(root, repo, opts):
-    rows, problems = check_manifest(root)
-    if problems:
-        print("\n".join(problems))
-        return 1
-    docs, dry, bad = repo_docs(repo, opts), opts["dry_run"], 0
-    for row in rows:
-        source = os.path.join(root, "docs", row.rel)
-        target = os.path.join(docs, row.rel)
-        found = state(row, source, target)
-        action = None
-        if found == "ok":
-            action = "ok" if opts["verbose"] else None
-        elif row.mode == "link" and found == "missing":
-            make_link(source, target, dry)
-            action = "linked"
-        elif row.mode == "link" and found == "identical":
-            # The repo's copy holds the template's bytes, so the link loses nothing.
-            if not dry:
-                remove(target)
-            make_link(source, target, dry)
-            action = "adopted"
-        elif row.mode == "link" and found in ("wrong-target", "dangling") and opts["force"]:
-            if not dry:
-                os.unlink(target)
-            make_link(source, target, dry)
-            action = "relinked"
-        elif row.mode == "copy" and found == "missing":
-            if not dry:
-                os.makedirs(os.path.dirname(target), exist_ok=True)
-                if row.is_dir:
-                    shutil.copytree(source, target, ignore=shutil.ignore_patterns(*IGNORED))
-                else:
-                    shutil.copyfile(source, target)
-            action = "copied"
-        elif row.mode == "dir" and found == "missing":
-            if not dry:
-                os.makedirs(target, exist_ok=True)
-                # git tracks no empty directory; the marker keeps this one in a clone.
-                open(os.path.join(target, KEEP), "a", encoding="utf-8").close()
-            action = "created"
-        else:
-            bad += 1
-            action = found
-        if action:
-            print(f"{action}\t{row.mode}\t{row.path}")
-    for rel in orphans(root, docs, rows):
-        # A link into the template holds no content of the repo's own.
-        if not dry:
-            os.unlink(os.path.join(docs, rel))
-        print(f"removed\tlink\t{rel}")
-    return 1 if bad else 0
-
-
-def cmd_check(root, opts):
-    rows, problems = check_manifest(root)
+def cmd_check(opts):
+    opts = dict(opts, ref=opts["ref"] or "worktree")
+    with MasterView(opts) as master:
+        rows, problems = check_manifest(master.dir)
     if problems:
         print("\n".join(problems))
         return 1
@@ -335,24 +640,293 @@ def cmd_check(root, opts):
     return 0
 
 
+def cmd_status(repo, opts):
+    docs = repo_docs(repo, opts)
+    with MasterView(opts) as master:
+        rows, problems = check_manifest(master.dir)
+        if problems:
+            print("\n".join(problems))
+            return 1
+        tops = [master.top, toplevel(repo)]
+        items, lines, links = survey(rows, master.docs, docs, load_stamp(docs), tops)
+    names = {"add": "missing", "update": "stale", "delete": "stale", "merged": "diverged"}
+    for item in items:
+        if item.kind not in ("ok", "gone"):
+            tail = f"\t{item.reason}" if item.reason else ""
+            lines.append(f"{names.get(item.kind, item.kind)}\tsync\t{item.rel}{tail}")
+        elif opts["verbose"] and item.kind == "ok":
+            lines.append(f"ok\tsync\t{item.rel}")
+    lines.extend(f"is-link\tsync\t{os.path.relpath(link, docs)}" for link in links)
+    for row in (r for r in rows if r.mode != "sync"):
+        found = plain_state(row, os.path.join(docs, row.rel))
+        if found != "ok" or opts["verbose"]:
+            lines.append(f"{found}\t{row.mode}\t{row.path}")
+    if lines:
+        print("\n".join(lines))
+    return 1 if any(not line.startswith("ok\t") for line in lines) else 0
+
+
+def cmd_pull(repo, opts):
+    docs, home, key = repo_docs(repo, opts), Home(opts), display(repo)
+    with MasterView(opts) as master:
+        rows, problems = check_manifest(master.dir)
+        if problems:
+            print("\n".join(problems))
+            return 1
+        events, open_items, used = pull_tree(
+            rows, master.docs, docs, [master.top, toplevel(repo)], opts["dry_run"],
+            home.overrides(key))
+    if not opts["dry_run"]:
+        home.consume(key, used)
+    quiet = () if opts["verbose"] else ("edited", "new")
+    for kind, rel in events:
+        if kind not in quiet:
+            print(f"{kind}\t{rel}")
+    if open_items:
+        print("\n".join(open_items))
+    return 1 if open_items else 0
+
+
+def cmd_register(repo, opts):
+    if not toplevel(repo):
+        raise Usage(f"not a git repository: {repo}")
+    home, key = Home(opts), display(repo)
+    if key not in home.repos():
+        home.save("repos.tsv", [[name] for name in home.repos() + [key]])
+    return 0
+
+
+def cmd_list(opts):
+    for key in Home(opts).repos():
+        print(key)
+    return 0
+
+
+def cmd_conflicts(opts):
+    for row in Home(opts).rows("conflicts.tsv"):
+        print("\t".join(["conflict"] + row[:3]))
+    return 0
+
+
+def cmd_resolve(repo, rel, opts):
+    home, key = Home(opts), display(repo)
+    match = [row for row in home.rows("conflicts.tsv") if row[0] == key and row[1] == rel]
+    if not match:
+        raise Usage(f"no open conflict for {key} {rel}")
+    kept = [row for row in home.rows("resolved.tsv") if tuple(row[:2]) != (key, rel)]
+    home.save("resolved.tsv", kept + [[key, rel, match[0][3]]])
+    return 0
+
+
+# ── the hub ──────────────────────────────────────────────────────────────────
+
+
+class Tree:
+    """A temporary checkout of a repo's default branch, apart from its working tree."""
+
+    def __init__(self, top):
+        self.top, self.dir, self.holder, self.branch = top, None, None, ""
+
+    def open(self):
+        git(self.top, "fetch", "--quiet", "--prune", "origin")
+        self.branch = default_branch(self.top)
+        if not self.branch:
+            raise Fail("no default branch on origin")
+        self.holder = tempfile.mkdtemp(prefix="docstemplate-")
+        self.dir = os.path.join(self.holder, "tree")
+        git(self.top, "worktree", "add", "--quiet", "--detach", self.dir, f"origin/{self.branch}")
+        return self
+
+    def pending(self, branch):
+        return git(self.top, "ls-remote", "--exit-code", "--heads", "origin", branch,
+                   check=False).returncode == 0
+
+    def dirty(self):
+        return bool(git_out(self.dir, "status", "--porcelain"))
+
+    def commit(self, message):
+        git(self.dir, "add", "-A")
+        git(self.dir, "commit", "--quiet", "-m", message)
+
+    def refresh(self):
+        git(self.top, "fetch", "--quiet", "origin")
+        git(self.dir, "checkout", "--quiet", "--detach", f"origin/{self.branch}")
+
+    def land(self, how, branch, title, body):
+        """Deliver the commit. Returns (landed, detail)."""
+        if how == "push":
+            git(self.dir, "push", "--quiet", "origin", f"HEAD:refs/heads/{self.branch}")
+            return True, git_out(self.dir, "rev-parse", "--short", "HEAD")
+        git(self.dir, "push", "--quiet", "origin", f"HEAD:refs/heads/{branch}")
+        if how == "branch":
+            return False, branch
+        made = run(["gh", "pr", "create", "--head", branch, "--base", self.branch,
+                    "--title", title, "--body", body], cwd=self.dir, check=False)
+        url = made.stdout.decode("utf-8", "replace").strip().splitlines()
+        if made.returncode or not url:
+            return False, branch
+        merged = run(["gh", "pr", "merge", url[-1], "--merge", "--delete-branch"],
+                     cwd=self.dir, check=False)
+        return merged.returncode == 0, url[-1]
+
+    def close(self):
+        if self.dir:
+            git(self.top, "worktree", "remove", "--force", self.dir, check=False)
+        if self.holder:
+            shutil.rmtree(self.holder, ignore_errors=True)
+            git(self.top, "worktree", "prune", check=False)
+
+
+COLLECT_TITLE = "docs(docstemplate): collect edits from the repos"
+COLLECT_BODY = "Edits made to shared docs in the repos, merged into the master by docstemplate hub sync."
+SYNC_TITLE = "Sync the shared docs with the docs template"
+SYNC_BODY = "Shared docs brought up to the master by docstemplate hub sync."
+
+
+def cmd_hub_sync(opts):
+    root, top, prefix = locate(opts)
+    if not top:
+        raise Fail(f"the template at {root} is not in a git repository")
+    home, dry, how = Home(opts), opts["dry_run"], opts["land"]
+    wanted = {display(name) for name in opts["only"]}
+    keys = [key for key in home.repos() if not wanted or key in wanted]
+    if wanted - set(keys):
+        raise Usage(f"not registered: {', '.join(sorted(wanted - set(keys)))}")
+    lines, open_count, queue, trees = [], 0, [], []
+    master = Tree(top)
+    trees.append(master)
+    try:
+        master.open()
+        if master.pending(COLLECT_BRANCH):
+            print(f"pending\tmaster\t{COLLECT_BRANCH}")
+            return 1
+        mroot = os.path.normpath(os.path.join(master.dir, prefix))
+        mdocs = os.path.join(mroot, "docs")
+        rows, problems = check_manifest(mroot)
+        if problems:
+            print("\n".join(problems))
+            return 1
+
+        # Collect: every repo's edits go into the master, one repo after another.
+        work = []
+        for key in keys:
+            rtop = toplevel(os.path.expanduser(key))
+            if not rtop:
+                lines.append(f"skipped\t{key}\tnot a git repository")
+                open_count += 1
+                continue
+            tree = Tree(rtop)
+            trees.append(tree)
+            try:
+                tree.open()
+            except Fail as err:
+                lines.append(f"skipped\t{key}\t{err}")
+                open_count += 1
+                continue
+            if tree.pending(SYNC_BRANCH):
+                lines.append(f"pending\t{key}\t{SYNC_BRANCH}")
+                open_count += 1
+                continue
+            rdocs = os.path.join(tree.dir, opts["docs"])
+            overrides = home.overrides(key)
+            events, conflicts, behind = collect_tree(rows, mdocs, rdocs, [top, rtop], overrides)
+            for kind, rel in events:
+                lines.append(f"{kind}\t{key}\t{rel}")
+            for rel, reason, mark in conflicts:
+                lines.append(f"conflict\t{key}\t{rel}\t{reason}")
+                queue.append([key, rel, reason, mark])
+                open_count += 1
+            work.append((key, tree, rdocs, bool(events) or bool(overrides), behind, rtop))
+
+        # Land the master before any repo is brought up to it.
+        if master.dirty() and not dry:
+            master.commit(COLLECT_TITLE)
+            landed, detail = master.land(how, COLLECT_BRANCH, COLLECT_TITLE, COLLECT_BODY)
+            lines.append(f"{'landed' if landed else 'pr-open'}\tmaster\t{detail}")
+            if not landed:
+                print("\n".join(lines))
+                return 1
+            master.refresh()
+
+        # Distribute: the repos that changed, or every repo with --all or --only.
+        for key, tree, rdocs, active, behind, rtop in work:
+            if not (active or opts["all"] or wanted):
+                if behind:
+                    lines.append(f"stale\t{key}\t{behind}")
+                continue
+            events, open_items, used = pull_tree(rows, mdocs, rdocs, [top, rtop], False,
+                                                 home.overrides(key))
+            for kind, rel in events:
+                if kind not in ("edited", "new"):
+                    lines.append(f"{kind}\t{key}\t{rel}")
+            for item in open_items:
+                if not item.startswith(("conflict\t", "removed\t")):
+                    lines.append(f"{item.split(chr(9))[0]}\t{key}\t{item.split(chr(9))[2]}")
+                    open_count += 1
+            if dry or not tree.dirty():
+                continue
+            tree.commit(SYNC_TITLE)
+            landed, detail = tree.land(how, SYNC_BRANCH, SYNC_TITLE, SYNC_BODY)
+            lines.append(f"{'landed' if landed else 'pr-open'}\t{key}\t{detail}")
+            if landed:
+                home.consume(key, used)
+            else:
+                open_count += 1
+        if not dry:
+            kept = [row for row in home.rows("conflicts.tsv") if row[0] not in set(keys)]
+            if kept or queue or home.rows("conflicts.tsv"):
+                home.save("conflicts.tsv", kept + queue)
+    finally:
+        for tree in trees:
+            tree.close()
+    if lines:
+        print("\n".join(lines))
+    return 1 if open_count else 0
+
+
+# ── entry ────────────────────────────────────────────────────────────────────
+
+
 def main(argv):
     try:
         opts, words = parse(argv)
         if opts["help"] or not words:
             sys.stdout.write(USAGE)
             return 0 if opts["help"] else 2
-        root = opts["template"] or os.path.dirname(os.path.realpath(__file__))
-        if words == ["manifest", "check"]:
-            return cmd_check(root, opts)
-        if words[:2] in (["repo", "status"], ["repo", "apply"]):
-            if len(words) != 3:
-                raise Usage(f"{' '.join(words[:2])} takes one repo path")
-            run = cmd_status if words[1] == "status" else cmd_apply
-            return run(root, words[2], opts)
+        head, rest = words[:2], words[2:]
+
+        def operands(count):
+            if len(rest) != count:
+                raise Usage(f"{' '.join(head)} takes {count} operand{'' if count == 1 else 's'}")
+            return rest
+
+        if head == ["manifest", "check"]:
+            operands(0)
+            return cmd_check(opts)
+        if head == ["repo", "status"]:
+            return cmd_status(operands(1)[0], opts)
+        if head == ["repo", "pull"]:
+            return cmd_pull(operands(1)[0], opts)
+        if head == ["repo", "register"]:
+            return cmd_register(operands(1)[0], opts)
+        if head == ["repo", "list"]:
+            operands(0)
+            return cmd_list(opts)
+        if head == ["hub", "sync"]:
+            operands(0)
+            return cmd_hub_sync(opts)
+        if head == ["hub", "conflicts"]:
+            operands(0)
+            return cmd_conflicts(opts)
+        if head == ["hub", "resolve"]:
+            return cmd_resolve(*operands(2), opts)
         raise Usage(f"unknown command: {' '.join(words)}")
     except Usage as err:
         sys.stderr.write(f"docstemplate: {err}\n\n{USAGE}")
         return 2
+    except Fail as err:
+        sys.stderr.write(f"docstemplate: {err}\n")
+        return 1
 
 
 if __name__ == "__main__":

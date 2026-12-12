@@ -1,12 +1,13 @@
 # docstemplate
 
-The master template for the `docs/` tree of every repo.
+The master template for the `docs/` tree of every repo, and the tool that keeps
+each repo's copy merged with it.
 
 | Path | Holds |
 | --- | --- |
 | `manifest.tsv` | Every path of the layout and its mode. The single source of truth. |
 | `docs/` | The template tree. It mirrors `<repo>/docs`. |
-| `docstemplate` | The tool that stamps the layout into a repo and audits it. |
+| `docstemplate` | The tool: per-repo pull and status, and the hub job. |
 | `tests/` | The tool's tests. |
 
 ## Modes
@@ -16,72 +17,126 @@ slash marks a directory, and a directory row covers everything under it.
 
 | Mode | In the repo | In the template |
 | --- | --- | --- |
-| `link` | A symlink that points into `docstemplate/docs`. Every repo reads the same files. | The real files. |
+| `sync` | Real files, merged both ways with the master. | The master copy. |
 | `copy` | A real file, copied once when absent. The repo owns it and the tool never overwrites it. | A starter file. |
 | `dir` | A directory the repo fills. | Nothing. The row is the whole definition. |
 
 Parent directories need no row. A child row implies them.
 
-## Commands
+## How sync works
+
+Every repo holds real copies of the shared files, so they render on GitHub and
+exist in every clone. People and agents edit them in whichever repo they work
+in. The hub job carries each edit to the master and on to the other repos.
+
+**The master** is the template as committed on the default branch of this
+repo's origin. The tool never reads shared content from a working tree or a
+feature branch.
+
+**The stamp** is `docs/.docstemplate.tsv` in each repo. It names every shared
+file and the git blob hash of the master version that file last synced to.
+That version is the base of the next merge.
+
+For each shared file the tool compares the repo's copy, the master and the base:
+
+| Repo copy | Master | Verdict |
+| --- | --- | --- |
+| Equals the base | Differs | `stale`: the repo takes the master's version. |
+| Differs | Equals the base | `edited`: the master takes the repo's version. |
+| Differs | Differs | A three-way merge. A clean result goes to both sides; overlapping changes are a `conflict`. |
+| Absent, with a base | Present | `removed`: reported, never spread. Delete a shared file in the master. |
+| Present, no base | Absent | `new`: the master takes the file. |
+| Equals the base | Absent | The file leaves the repo. |
+
+## The hub job
 
 ```bash
-docstemplate/docstemplate manifest check          # the manifest and the template tree agree
-docstemplate/docstemplate repo status <repo>      # every path that departs from the manifest
-docstemplate/docstemplate repo apply <repo>       # link, copy and create what the manifest names
+docstemplate/docstemplate hub sync            # collect, land the master, update the repos that changed
+docstemplate/docstemplate hub sync --all      # also bring idle repos up to the master
+docstemplate/docstemplate hub sync --dry-run  # print the plan, push nothing
 ```
 
-Flags parse in every position: `--dry-run`, `--force`, `--docs <dir>`,
-`--template <dir>`, `-v`.
+`hub sync` works on a temporary checkout of each repo's `origin` default
+branch. It never touches a working tree, an open branch or uncommitted work.
 
-Output is one tab-separated fact per line and nothing on success. Exit 0 means
-conforming, 1 means a problem was printed, and 2 means a usage error.
+1. **Collect.** For each registered repo in turn, edits and new files go into
+   the master. A repo's edit merges against the master as the repos before it
+   left it.
+2. **Land the master.** The collected edits become one commit on this repo's
+   default branch. No repo is updated until that commit is on origin.
+3. **Distribute.** Each repo that had an edit collected gets one commit that
+   brings its shared files and stamp up to the master. A repo with nothing to
+   collect is reported as `stale` and left alone, so an idle repo costs no
+   commit. `--all` and `--only <repo>` update it.
 
-`manifest check` fails when a `link` or `copy` row has no source in the
-template, when a row sits inside a linked or copied directory, and when a
-template file has no covering row.
+`--land` picks how a commit reaches the default branch: `pr` opens a pull
+request and merges it, `push` pushes straight to the branch, and `branch`
+pushes `docstemplate/sync` and stops. A sync branch that is still on a remote
+makes the next run report `pending` and skip that repo.
 
-## What apply does
+Each output line is `<fact><TAB><repo or master><TAB><detail>`:
+`collected`, `merged`, `added`, `updated`, `deleted`, `landed`, `stale`,
+`conflict`, `pending`, `pr-open` and `skipped`. The run exits 1 when a
+conflict, a pending branch, an open pull request or a skipped repo remains.
 
-| Repo path | Action |
-| --- | --- |
-| Absent | `linked`, `copied` or `created`. A directory it creates gets a `.gitkeep`, because git tracks no empty directory. |
-| A real file or directory with the template's exact bytes, on a `link` row | `adopted`: replaced by the symlink. |
-| A real file or directory that differs, on a `link` row | `differs`: reported and left alone. |
-| A symlink that points elsewhere or nowhere | `wrong-target` or `dangling`. `--force` repoints it. |
-| A `copy` or `dir` path that exists | Left alone. |
-| A symlink into the template at a path no row names | `removed`. `repo status` reports it as `orphan`. |
+## Conflicts
 
-`apply` never deletes content that differs from the template. To resolve
-`differs`, move what the repo's copy adds into the template, delete the repo's
-copy, and run `apply` again.
+A conflict leaves the repo's copy and its stamp untouched. Everything else in
+the run proceeds. `hub conflicts` prints the open ones.
 
-## Links
+To resolve one, put the wording that should stand into the master, land it, and
+run:
 
-Links are relative, so they hold under any home directory where the repo and
-claudecodetricks keep the same positions under one workspace root. Git stores
-the link and not the files, so a clone without claudecodetricks beside it at
-that position has dangling links, and `repo status` reports them.
+```bash
+docstemplate/docstemplate hub resolve <repo> <path>
+```
 
-Edit a linked file in claudecodetricks, on a feature branch. An edit made
-through a repo's symlink lands in the claudecodetricks working tree.
+The next `hub sync` replaces that repo's copy with the master's. The ruling
+names the exact copy it overrides, so an edit made to the copy after the ruling
+is a fresh conflict and is never overwritten.
 
-## Renaming or removing a path
+## One working tree
 
-Rename the file under `docs/` and its manifest row, or delete both. The next
-`repo apply` on each repo removes the link the old row left behind and creates
-the new one. Links inside repo-owned files are the repo's to update.
+```bash
+docstemplate/docstemplate repo status <repo>   # how this working tree departs from the master
+docstemplate/docstemplate repo pull <repo>     # bring it up to the master, merging local edits
+```
 
-## Naming
+`repo pull` writes only the repo: it adds, updates and merges shared files,
+copies `copy` rows that are absent, creates `dir` rows, and rewrites the stamp.
+Local edits stay in place for the hub to collect once they are on origin. A
+symlink that points into a template is replaced by real files.
 
-A file named `.rules.md` holds the rules for writing every other file in its
-directory. The leading dot keeps it out of globs such as `*.md`, so tools that
-walk a directory's documents treat it as the rails and not as one of them.
+## Registry
 
-## Adding to the layout
+```bash
+docstemplate/docstemplate repo register <repo>
+docstemplate/docstemplate repo list
+```
+
+The registry, the conflict queue and the rulings live in
+`~/.claude/docstemplate/`, outside every repo: `repos.tsv`, `conflicts.tsv`
+and `resolved.tsv`. `--home <dir>` or `DOCSTEMPLATE_HOME` names another
+directory.
+
+## Other commands and flags
+
+`manifest check` validates the working tree's manifest: every `sync` and `copy`
+row has a source of the right type, no row sits inside a synced or copied
+directory, and every template file has a covering row.
+
+Flags parse in every position: `--all`, `--only <repo>`, `--land <how>`,
+`--dry-run`, `--docs <dir>`, `--ref <ref>`, `--template <dir>`, `--home <dir>`
+and `-v`. Output is one tab-separated fact per line and nothing on success.
+Exit 0 means nothing is open, 1 means a problem was printed, and 2 means a
+usage error.
+
+## Changing the layout
 
 1. Put the file or directory under `docs/`. A `dir` row needs no file.
-2. Add its row to `manifest.tsv`.
-3. Run `manifest check`, then `repo apply` on each repo.
+2. Add its row to `manifest.tsv` and run `manifest check`.
+3. Land the change. `hub sync --all` carries it to every repo.
 
-Linked content is shared by every repo, so it names no product. This repo is
-public, so the template holds no credentials and nothing confidential.
+A file named `.rules.md` holds the rules for writing every other file in its
+directory. Shared content names no product. This repo is public, so the
+template holds no credentials and nothing confidential.
