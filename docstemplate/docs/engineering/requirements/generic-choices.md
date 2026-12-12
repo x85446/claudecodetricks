@@ -8,7 +8,7 @@ explicitly empty multiselect when permitted; remove a row to restore defaults.
 With no rows, Go is the implementation language, macOS is the target, its
 minimum version is 15, its release architecture is ARM 64-bit, and completion
 uses Zsh and Bash. Distribution channels default to none. Linux and Windows requirements remain inactive.
-See [about.md](about.md) for validation and generated-output rules.
+See [.rules.md](.rules.md) for validation and generated-output rules.
 
 | Requirement ID | Description | Selected choice IDs |
 | --- | --- | --- |

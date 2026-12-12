@@ -232,6 +232,60 @@ class Status(Case):
         self.assertTrue(all(line.startswith("ok\t") for line in self.lines(out)))
 
 
+class Orphans(Case):
+    """A link into the template that no row names: what a rename leaves behind."""
+
+    def rename_about(self):
+        self.run_tool("repo", "apply", self.repo)
+        docs = os.path.join(self.template, "docs")
+        os.rename(os.path.join(docs, "about.md"), os.path.join(docs, ".rules.md"))
+        write(os.path.join(self.template, "manifest.tsv"), MANIFEST.replace("about.md", ".rules.md"))
+
+    def test_status_reports_the_old_link_and_the_missing_new_one(self):
+        self.rename_about()
+        code, out, _ = self.run_tool("repo", "status", self.repo)
+        self.assertEqual(code, 1)
+        self.assertEqual(self.lines(out), ["missing\tlink\t.rules.md", "orphan\tlink\tabout.md"])
+
+    def test_apply_removes_the_old_link_and_adds_the_new_one(self):
+        self.rename_about()
+        code, out, _ = self.run_tool("repo", "apply", self.repo)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.lines(out), ["linked\tlink\t.rules.md", "removed\tlink\tabout.md"])
+        self.assertFalse(os.path.lexists(self.docs("about.md")))
+        self.assertEqual(read(self.docs(".rules.md")), "about\n")
+        self.assertEqual(self.run_tool("repo", "status", self.repo), (0, "", ""))
+
+    def test_dry_run_keeps_the_old_link(self):
+        self.rename_about()
+        self.run_tool("repo", "apply", self.repo, "--dry-run")
+        self.assertTrue(os.path.islink(self.docs("about.md")))
+
+    def test_orphan_directory_link_is_removed_and_the_template_kept(self):
+        self.run_tool("repo", "apply", self.repo)
+        docs = os.path.join(self.template, "docs")
+        os.rename(os.path.join(docs, "shared"), os.path.join(docs, "common"))
+        write(os.path.join(self.template, "manifest.tsv"), MANIFEST.replace("shared/", "common/"))
+        code, out, _ = self.run_tool("repo", "status", self.repo)
+        self.assertIn("orphan\tlink\tshared", out)
+        code, out, _ = self.run_tool("repo", "apply", self.repo)
+        self.assertEqual(self.lines(out), ["linked\tlink\tcommon/", "removed\tlink\tshared"])
+        self.assertFalse(os.path.lexists(self.docs("shared")))
+        self.assertTrue(os.path.isfile(os.path.join(docs, "common", "a.md")))
+        self.assertEqual(read(self.docs("common", "a.md")), "alpha\n")
+
+    def test_links_that_leave_the_template_alone_are_not_orphans(self):
+        self.run_tool("repo", "apply", self.repo)
+        outside = os.path.join(self.repo, "notes.md")
+        write(outside, "n\n")
+        os.symlink(outside, self.docs("notes.md"))
+        os.symlink("nowhere.md", self.docs("broken.md"))
+        self.assertEqual(self.run_tool("repo", "status", self.repo), (0, "", ""))
+        self.run_tool("repo", "apply", self.repo)
+        self.assertTrue(os.path.islink(self.docs("notes.md")))
+        self.assertTrue(os.path.islink(self.docs("broken.md")))
+
+
 class Arguments(Case):
     def test_flags_parse_in_every_position(self):
         first = self.run_tool("--dry-run", "repo", "apply", self.repo)

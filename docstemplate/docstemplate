@@ -22,7 +22,8 @@ usage: docstemplate <noun> <verb> [operands] [--flags anywhere]
 
   manifest check            validate manifest.tsv against the template tree
   repo status <repo>        report every path that departs from the manifest
-  repo apply <repo>         link, copy and create what the manifest names
+  repo apply <repo>         link, copy and create what the manifest names,
+                            and remove links the manifest has no row for
 
 flags:
   --docs <dir>       docs directory inside the repo (default: docs)
@@ -211,6 +212,26 @@ def link_value(source, target):
     return os.path.relpath(os.path.realpath(source), parent)
 
 
+def orphans(root, docs, rows):
+    """Symlinks in the repo that point into the template and have no row.
+
+    A path the manifest drops or renames leaves one behind in every repo."""
+    home = os.path.realpath(os.path.join(root, "docs"))
+    linked = {row.rel for row in rows}
+    found = []
+    for base, dirs, files in os.walk(docs):
+        dirs.sort()
+        for name in sorted(dirs + files):
+            path = os.path.join(base, name)
+            if not os.path.islink(path):
+                continue
+            aim = os.path.realpath(os.path.join(os.path.realpath(base), os.readlink(path)))
+            rel = os.path.relpath(path, docs)
+            if (aim == home or aim.startswith(home + os.sep)) and rel not in linked:
+                found.append(rel)
+    return found
+
+
 def repo_docs(repo, opts):
     if not os.path.isdir(repo):
         raise Usage(f"not a directory: {repo}")
@@ -230,6 +251,9 @@ def cmd_status(root, repo, opts):
             print(f"{found}\t{row.mode}\t{row.path}")
         elif opts["verbose"]:
             print(f"ok\t{row.mode}\t{row.path}")
+    for rel in orphans(root, docs, rows):
+        bad += 1
+        print(f"orphan\tlink\t{rel}")
     return 1 if bad else 0
 
 
@@ -292,6 +316,11 @@ def cmd_apply(root, repo, opts):
             action = found
         if action:
             print(f"{action}\t{row.mode}\t{row.path}")
+    for rel in orphans(root, docs, rows):
+        # A link into the template holds no content of the repo's own.
+        if not dry:
+            os.unlink(os.path.join(docs, rel))
+        print(f"removed\tlink\t{rel}")
     return 1 if bad else 0
 
 

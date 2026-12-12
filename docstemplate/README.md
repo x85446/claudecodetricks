@@ -49,6 +49,7 @@ template file has no covering row.
 | A real file or directory that differs, on a `link` row | `differs`: reported and left alone. |
 | A symlink that points elsewhere or nowhere | `wrong-target` or `dangling`. `--force` repoints it. |
 | A `copy` or `dir` path that exists | Left alone. |
+| A symlink into the template at a path no row names | `removed`. `repo status` reports it as `orphan`. |
 
 `apply` never deletes content that differs from the template. To resolve
 `differs`, move what the repo's copy adds into the template, delete the repo's
@@ -63,6 +64,18 @@ that position has dangling links, and `repo status` reports them.
 
 Edit a linked file in claudecodetricks, on a feature branch. An edit made
 through a repo's symlink lands in the claudecodetricks working tree.
+
+## Renaming or removing a path
+
+Rename the file under `docs/` and its manifest row, or delete both. The next
+`repo apply` on each repo removes the link the old row left behind and creates
+the new one. Links inside repo-owned files are the repo's to update.
+
+## Naming
+
+A file named `.rules.md` holds the rules for writing every other file in its
+directory. The leading dot keeps it out of globs such as `*.md`, so tools that
+walk a directory's documents treat it as the rails and not as one of them.
 
 ## Adding to the layout
 
