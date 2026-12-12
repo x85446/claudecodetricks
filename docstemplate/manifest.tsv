@@ -5,8 +5,8 @@
 #   dir   a directory the repo fills; the template holds nothing for it
 path	mode
 engineering/requirements/generic/	link
-engineering/requirements/about.md	link
+engineering/requirements/.rules.md	link
 engineering/requirements/generic-choices.md	copy
 engineering/requirements/product/	dir
-pm/features/about.md	link
+pm/features/.rules.md	link
 tests/	dir

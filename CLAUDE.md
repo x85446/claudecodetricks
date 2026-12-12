@@ -261,8 +261,11 @@ python3 -m unittest discover -s docstemplate/tests
 ```
 
 `apply` replaces a repo's real copy with a link only when its bytes match the
-template; differing content is reported as `differs` and left alone. Linked
-files are edited here on a feature branch, and they name no product.
+template; differing content is reported as `differs` and left alone. It also
+removes a link into the template at a path no row names, so a rename in the
+manifest reaches every repo. Linked files are edited here on a feature branch,
+and they name no product. A file named `.rules.md` holds the rules for writing
+every other file in its directory.
 `docstemplate/README.md` holds the full rules.
 
 ## Build & Development Commands
