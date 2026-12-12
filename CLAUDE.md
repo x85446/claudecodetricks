@@ -241,31 +241,44 @@ Two rules matter when editing a ported skill:
 
 ## Docs template (`docstemplate/`)
 
-`docstemplate/` is the master template for the `docs/` tree of every repo.
+`docstemplate/` is the master template for the `docs/` tree of every repo, and
+the tool that keeps each repo's copy merged with it.
 `docstemplate/manifest.tsv` is the single source of truth for the layout: one
 row per path, relative to `<repo>/docs`, with a mode.
 
-- `link`: a symlink in the repo that points into `docstemplate/docs`. Every
-  repo reads the same files. `engineering/requirements/generic/` is the case:
-  the requirements that hold across all products.
+- `sync`: real files in every repo, merged both ways with the master.
+  `engineering/requirements/generic/` is the case: the requirements that hold
+  across all products. A session edits them in whichever repo it works in.
 - `copy`: copied once when absent, then owned by the repo and never
   overwritten.
 - `dir`: a directory the repo fills, such as
   `engineering/requirements/product/`. The template holds nothing for it.
 
 ```bash
+docstemplate/docstemplate hub sync             # collect edits, land the master, update the repos that changed
+docstemplate/docstemplate hub sync --all       # also bring idle repos up to the master
+docstemplate/docstemplate hub conflicts        # conflicts the last run left open
+docstemplate/docstemplate repo status <repo>   # how one working tree departs from the master
+docstemplate/docstemplate repo pull <repo>     # bring one working tree up to the master
 docstemplate/docstemplate manifest check       # manifest and template tree agree
-docstemplate/docstemplate repo status <repo>   # paths that depart from the manifest
-docstemplate/docstemplate repo apply <repo>    # link, copy and create
 python3 -m unittest discover -s docstemplate/tests
 ```
 
-`apply` replaces a repo's real copy with a link only when its bytes match the
-template; differing content is reported as `differs` and left alone. It also
-removes a link into the template at a path no row names, so a rename in the
-manifest reaches every repo. Linked files are edited here on a feature branch,
-and they name no product. A file named `.rules.md` holds the rules for writing
-every other file in its directory.
+The master is the template as committed on origin's default branch, never a
+working tree or a feature branch. Each repo's `docs/.docstemplate.tsv` stamps
+every shared file with the master version it last synced to, which is the base
+of the next three-way merge. `hub sync` reads each registered repo from its
+origin default branch in a temporary checkout, merges every repo's edits into
+the master, lands that commit, and then gives each repo that changed one sync
+commit. An idle repo is reported `stale` and costs no commit. Overlapping edits
+are a `conflict`: the repo's copy stays as it is until a session here puts the
+standing wording into the master and runs `hub resolve <repo> <path>`. A file
+deleted in one repo is reported and never spread; shared files are deleted in
+the master.
+
+The registry of repos and the conflict queue live in `~/.claude/docstemplate/`,
+outside this public repo. A file named `.rules.md` holds the rules for writing
+every other file in its directory, and shared content names no product.
 `docstemplate/README.md` holds the full rules.
 
 ## Build & Development Commands

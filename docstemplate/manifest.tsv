@@ -1,12 +1,12 @@
 # The docs/ layout every repo carries. Paths are relative to <repo>/docs.
 # A trailing slash marks a directory. Modes:
-#   link  a symlink in the repo that points into docstemplate/docs
+#   sync  real files in every repo, merged both ways with the master
 #   copy  copied once when absent, then owned by the repo
 #   dir   a directory the repo fills; the template holds nothing for it
 path	mode
-engineering/requirements/generic/	link
-engineering/requirements/.rules.md	link
+engineering/requirements/generic/	sync
+engineering/requirements/.rules.md	sync
 engineering/requirements/generic-choices.md	copy
 engineering/requirements/product/	dir
-pm/features/.rules.md	link
+pm/features/.rules.md	sync
 tests/	dir
