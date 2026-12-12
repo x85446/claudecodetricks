@@ -239,6 +239,32 @@ Two rules matter when editing a ported skill:
   refuses to install a broken or over-budget port, and fails outright when no
   budget is configured.
 
+## Docs template (`docstemplate/`)
+
+`docstemplate/` is the master template for the `docs/` tree of every repo.
+`docstemplate/manifest.tsv` is the single source of truth for the layout: one
+row per path, relative to `<repo>/docs`, with a mode.
+
+- `link`: a symlink in the repo that points into `docstemplate/docs`. Every
+  repo reads the same files. `engineering/requirements/generic/` is the case:
+  the requirements that hold across all products.
+- `copy`: copied once when absent, then owned by the repo and never
+  overwritten.
+- `dir`: a directory the repo fills, such as
+  `engineering/requirements/product/`. The template holds nothing for it.
+
+```bash
+docstemplate/docstemplate manifest check       # manifest and template tree agree
+docstemplate/docstemplate repo status <repo>   # paths that depart from the manifest
+docstemplate/docstemplate repo apply <repo>    # link, copy and create
+python3 -m unittest discover -s docstemplate/tests
+```
+
+`apply` replaces a repo's real copy with a link only when its bytes match the
+template; differing content is reported as `differs` and left alone. Linked
+files are edited here on a feature branch, and they name no product.
+`docstemplate/README.md` holds the full rules.
+
 ## Build & Development Commands
 
 ### Core Commands
