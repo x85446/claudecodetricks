@@ -6,9 +6,9 @@ Read this when addressing a guest on a remote, narrowing a listing, previewing p
 
 Guest `name` in JSON and NAME in tables is bare. JSON `remote` and table REMOTE
 say where it runs; the stable lock identity still carries `remote:instance`.
-Use `izmachine direct info --remote cypress k3s-cypress`,
-`izmachine direct info cypress:k3s-cypress`, or
-`izmachine direct info cypressLinux:k3s-cypress`. A bare name prefers the `*`
+Use `izmm direct info --remote cypress k3s-cypress`,
+`izmm direct info cypress:k3s-cypress`, or
+`izmm direct info cypressLinux:k3s-cypress`. A bare name prefers the `*`
 default; if absent there and present in two other remotes, exit 2 names
 both and asks for `--remote`. An exact `remote:guest` works for every direct
 verb on Incus and SSH remotes; a conflicting `--remote`, a glob or several
@@ -28,7 +28,7 @@ with expected and observed; no match exits 14 with an `incus remote add` hint.
 **Hosted directory records** are `izuma:<account>.<domain>.<uuid>` (the
 `izuma:` prefix is optional; first label is the account, last is the UUID,
 the rest is the domain), usable as a machine's `remote`. Authenticate once
-with `izmachine login <account>.<domain> --token <token>`. The first use of an
+with `izmm login <account>.<domain> --token <token>`. The first use of an
 unpaired record asks for consent: pass `--yes`, because under `--format json`
 without it the command returns top-level `pending_action: {pair, alias,
 address}` and exits 14 — read it, do not retry blindly. Directory function
@@ -46,7 +46,7 @@ glob, or `--local` beside a selector is refused before anything is scanned.
 `IZMACHINE_REMOTE` narrows a listing only when the command line has no
 selectors.
 
-`izmachine remote find --kind vm --arch arm64 --class build --format json`
+`izmm remote find --kind vm --arch arm64 --class build --format json`
 returns `{chosen,candidates:[{name,transport,load,why}]}`. `--class` repeats;
 all tags must match. No match exits 14. Unknown load ranks last; ties prefer
 `*`, then alphabetical order. SSH candidates use the destination daemon snapshot capabilities and load.
@@ -74,8 +74,8 @@ new machines by load. Multiple eligible copies require `--remote`.
 `make install` (including dev/production modes) installs and starts the daemon,
 with a per-user startup service on macOS/Linux. Reinstallation restarts it;
 `make uninstall` removes the service and binary. For binary-only installs,
-start each user's daemon explicitly: `izmachine daemon start`. Use
-`izmachine list --refresh --format json` to wait for initial inventory.
+start each user's daemon explicitly: `izmm daemon start`. Use
+`izmm list --refresh --format json` to wait for initial inventory.
 Ordinary lists are cache-only; read `snapshots` freshness/observation errors
 alongside `warnings` and `unreachable`. Warming or stale inventory is not
 proof that a guest is absent. Missing/incompatible daemons need start/upgrade;
@@ -85,7 +85,7 @@ listing never installs a service or falls back to scanning.
 up to the fetch timeout. The first list of a scope waits up to `fetch_timeout`
 too, and reports `warming` when the collection outruns it. A remote or provider whose rows stay stale for
 `hide_after_stale` drops out of the listing; a note names it, how long it has
-been stale, and `izmachine list --refresh` to retry. JSON `snapshots` carry
+been stale, and `izmm list --refresh` to retry. JSON `snapshots` carry
 `stale_since` and `hidden` counts. Staleness survives daemon restarts and a
 successful refresh restores the rows. Treat hidden rows as unknown, not absent.
 
@@ -95,10 +95,10 @@ after a listing outruns `fetch_timeout`; guest OS details are probed once per
 guest boot. A provider with no running guest in a scope, or an unavailable
 one, rests: it is listed once per `idle_refresh_interval` (10m) instead of
 every refresh, and its rows stay fresh through that interval plus
-`stale_after`. A guest that starts through izmachine, any successful mutating
-command, or `izmachine list --refresh` queries it at once. Docker inventory is
+`stale_after`. A guest that starts through izmm, any successful mutating
+command, or `izmm list --refresh` queries it at once. Docker inventory is
 one `docker ps` per refresh, with `docker inspect` only for running or paused
-containers; `docker stats` runs only for `izmachine top`, so a listing alone
+containers; `docker stats` runs only for `izmm top`, so a listing alone
 lets Docker Desktop's Resource Saver idle. A scope unread for `idle_after`
 (10m) becomes idle: it leaves the
 `refresh_interval` cadence and is refreshed every `idle_refresh_interval`
@@ -107,7 +107,7 @@ lets Docker Desktop's Resource Saver idle. A scope unread for `idle_after`
 keyed by its resolved collection inputs (remotes, providers, filters), so the
 same query from two working directories shares one cached snapshot. If the
 daemon is loading a remote you do not
-own, run `izmachine daemon uninstall` then `izmachine daemon stop`; never
+own, run `izmm daemon uninstall` then `izmm daemon stop`; never
 restart the remote's services instead.
 
 The cache policy is the `[daemon]` table of the user config
@@ -119,7 +119,7 @@ at least `refresh_interval`). Values are positive duration strings, unknown
 keys are errors, and flags on `daemon run`, `start` and `install`
 (`--interval`, `--stale-after`, `--fetch-timeout`, `--hide-after-stale`,
 `--idle-after`, `--idle-refresh-interval`) beat the file. Settings apply when
-the daemon restarts. `izmachine daemon install --dry-run` validates them;
+the daemon restarts. `izmm daemon install --dry-run` validates them;
 `daemon status` and `config show` report the effective values and origins.
 The daemon restarts itself on a replaced executable; a long-running daemon on
 an old build makes macOS Local Network privacy deny LAN remotes with "no route
@@ -140,9 +140,9 @@ do not retry a disconnected mutation without inspecting its outcome.
 `--tty` is for interactive SSH shells in table output.
 
 An SSH remote answers through its own daemon, and
-`izmachine daemon install --remote B --format json` is how `B` gets one. It
+`izmm daemon install --remote B --format json` is how `B` gets one. It
 reads `B`'s platform with `uname` and copies a build for it to
-`~/.local/bin/izmachine` there: this executable when the platforms match,
+`~/.local/bin/izmm` there: this executable when the platforms match,
 else `--binary <path>`, else `izmachine-<os>-<arch>` beside this executable or
 in `../dist` (`make release`). The ELF or Mach-O header is checked before the
 copy. It then retires `B`'s running daemon, runs `B`'s own `daemon install`,
@@ -150,7 +150,7 @@ enables systemd lingering on Linux and waits for the daemon to answer.
 `--dry-run` reports the remote, platform, build, path and command and writes
 nothing. `daemon status --remote B` returns `B`'s status object plus
 `remote`; `daemon uninstall --remote B` removes `B`'s service and leaves
-`~/.local/bin/izmachine` in place.
+`~/.local/bin/izmm` in place.
 
 Only a typed `--remote` moves a daemon verb: a configured default remote or
 `IZMACHINE_REMOTE` never does. Exit 2 (`usage`) refuses `--remote` naming
@@ -170,8 +170,8 @@ physical locality. Host/member evidence determines the guest's displayed remote.
 knows; an unknown name exits 2 with a `docker context ls` hint, and a host
 with no docker client registers the name and says so. `docker:<context>` runs
 this host's docker CLI with `--context <name>` and `DOCKER_HOST` cleared;
-`ssh:<host>` runs izmachine on the host. Use `docker:` when a context exists
-and no izmachine runs on the far side. `list --remote build`, `list build:`,
+`ssh:<host>` runs izmm on the host. Use `docker:` when a context exists
+and no izmm runs on the far side. `list --remote build`, `list build:`,
 `'build:web-*'` and `direct start build:web` address it.
 
 `remote subscribe docker` / `unsubscribe docker` follow `docker context ls`
@@ -218,9 +218,9 @@ exceptions.
 Use selectors unquoted in bash and zsh:
 
 ```sh
-izmachine remote find --kind vm --remote not:local --format json
-izmachine list --remote @offbox --format json
-izmachine list --remote class=east,arch=arm64 --format json
+izmm remote find --kind vm --remote not:local --format json
+izmm list --remote @offbox --format json
+izmm list --remote class=east,arch=arm64 --format json
 ```
 
 | Form | Meaning |

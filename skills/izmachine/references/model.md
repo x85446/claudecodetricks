@@ -12,7 +12,7 @@ A guest has three independent properties. Do not conflate them:
 | **os** | an id + family + version, e.g. `ubuntu` / `debian` / `24.04` | the operating system inside it |
 | **provider** | `lume`, `lima`, `utm`, `container`, `docker`, `incus` | what actually runs it |
 
-`izmachine` dispatches on **kind and platform together**, so a Linux container
+`izmm` dispatches on **kind and platform together**, so a Linux container
 and a Linux VM are both Linux and still land on different providers.
 
 `guest.os` is an object, not a string. Read the field you actually mean:
@@ -29,9 +29,9 @@ and a Linux VM are both Linux and still land on different providers.
   Match on these, never on `pretty`.
 - **Every other field can be empty, and empty is an answer, not a gap.** Alpine
   publishes no codename. `kernel` and `arch` come from the running guest, so a
-  stopped guest has neither — `izmachine` reports what the provider knows rather
+  stopped guest has neither — `izmm` reports what the provider knows rather
   than waking it up to ask. `id` goes empty too when the image names no
-  distribution `izmachine` knows; `family` and `pretty` always answer.
+  distribution `izmm` knows; `family` and `pretty` always answer.
 - `version`, `codename` and `build` narrow the release. `version` is the number
   the OS reports for itself (`24.04`, `15.7.9`), `codename` is the release's name
   where the distribution publishes one (`noble`, `bookworm`), and `build` carries
@@ -41,15 +41,15 @@ and a Linux VM are both Linux and still land on different providers.
 - `pretty` is the one-line human name and is what the table's OS column shows.
   It carries no contract; do not parse it.
 
-**One place `os` is a plain string, deliberately:** the file-scoped `izmachine
+**One place `os` is a plain string, deliberately:** the file-scoped `izmm
 info` reports each machine's *declared* os from the .iz file — `"os":"alpine"` —
 because a machine that has not been created yet has no guest to ask. The
-structured object is what a **guest** reports, so it comes from `izmachine direct
-info` / `direct status` / `list`, never from `izmachine info`.
+structured object is what a **guest** reports, so it comes from `izmm direct
+info` / `direct status` / `list`, never from `izmm info`.
 
 ## Four words, four questions
 
-`izmachine` uses a separate word for each of these, and none of them borrows
+`izmm` uses a separate word for each of these, and none of them borrows
 another's. When a payload confuses you, find which question you are asking:
 
 | word | question | values |
@@ -97,7 +97,7 @@ means you never have to ask for columns to get data.
 
 ## `-c/--columns` — for when a human wants to look
 
-`izmachine list` takes `-c/--columns`, one character per column, in the order you
+`izmm list` takes `-c/--columns`, one character per column, in the order you
 want them. Reach for it only when you are *rendering something for a person*;
 for your own reading, `--format json` is always the answer.
 
@@ -136,8 +136,8 @@ env var > `./izmachine.toml` > `$XDG_CONFIG_HOME/izmachine/config.toml` (falling
 back to `~/.config/izmachine/`) > built-in default.** A file is TOML whose
 top-level keys are spelled exactly as the flags are (`provider`, `remote`,
 `format`, `os`, `color`, `local`, `quiet`, `verbose`, `yes`), plus the
-`[[remotes]]` array of tables. `izmachine config show --origin` names the layer
-that answered for each value; `izmachine config path` names every file consulted
+`[[remotes]]` array of tables. `izmm config show --origin` names the layer
+that answered for each value; `izmm config path` names every file consulted
 and whether it exists, in four layers: `global` (`global.iz`, machine
 definitions — see [iz-files.md](iz-files.md)), `project` (`izmachine.toml`),
 `user` (`config.toml`) and `directory`. **No config file is not an error.**
