@@ -838,6 +838,18 @@ class Tree:
                 return True, url
         return False, url
 
+    def gated(self):
+        """True when origin requires status checks before a merge to the default branch."""
+        slug = github_slug(git_out(self.top, "remote", "get-url", "origin"))
+        if not slug:
+            return False
+        done = run(["gh", "api",
+                    f"repos/{slug}/branches/{self.branch}/protection/required_status_checks",
+                    "--jq", "(.contexts // [] | length) + (.checks // [] | length)"],
+                   cwd=tempfile.gettempdir(), check=False)
+        count = done.stdout.decode("utf-8", "replace").strip()
+        return done.returncode == 0 and count.isdigit() and int(count) > 0
+
     def land(self, how, branch, title, body):
         """Deliver the commit. Returns (landed, detail)."""
         if how == "push":
@@ -869,9 +881,17 @@ class Tree:
 COLLECT_TITLE = "docs(docstemplate): collect edits from the repos"
 COLLECT_BODY = "Edits made to shared docs in the repos, merged into the master by docstemplate hub sync."
 SYNC_TITLE = "Sync the shared docs with the docs template"
-SYNC_BODY = ("Shared docs brought up to the master by docstemplate hub sync.\n\n"
+SYNC_NOTE = "Shared docs brought up to the master by docstemplate hub sync."
+SYNC_BODY = (f"{SYNC_NOTE}\n\n"
              "The commit changes shared docs only, so it starts no pipeline. [skip ci]")
 LOCK = "hub.lock"
+
+
+def sync_message(gated):
+    """The sync commit's message. Required status checks run only on a commit that does not skip them."""
+    return f"{SYNC_TITLE}\n\n{SYNC_NOTE if gated else SYNC_BODY}"
+
+
 LANDERS = 4  # repos landing at once; more trips the host's limit on pull requests a minute
 
 
@@ -1000,7 +1020,7 @@ def hub_sync(opts):
             try:
                 if not tree.dirty(shared):
                     return out, left, []
-                tree.commit(f"{SYNC_TITLE}\n\n{SYNC_BODY}")
+                tree.commit(sync_message(how == "pr" and tree.gated()))
                 landed, detail = tree.land(how, SYNC_BRANCH, SYNC_TITLE, SYNC_BODY)
             except Fail as err:
                 return out + [f"skipped\t{key}\t{err}"], left + 1, []

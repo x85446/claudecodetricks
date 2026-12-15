@@ -76,7 +76,10 @@ record of it is out of date still syncs to the right branch.
    overlapping uncommitted work stays as it is.
 
 The sync commit carries `[skip ci]`: it changes shared docs only, so it starts
-no pipeline and no deployment.
+no pipeline and no deployment. A default branch that requires status checks is
+the exception: its sync commit omits the marker so the checks run, the pull
+request stays `pr-open` until they pass, and a later run merges it. The merge
+commit carries `[skip ci]` in both cases.
 
 `--land` picks how a commit reaches the default branch: `pr` opens a pull
 request and merges it, `push` pushes straight to the branch, and `branch`

@@ -275,7 +275,8 @@ of the next three-way merge. `hub sync` reads each registered repo's
 default branch as origin holds it, merges every repo's edits into
 the master, lands that commit, and then gives each repo that changed one sync
 commit. It builds that commit without a checkout, so no working tree and no
-local hook takes part, and the commit carries `[skip ci]`. An idle repo is
+local hook takes part, and the commit carries `[skip ci]` unless the default
+branch requires status checks. An idle repo is
 reported `stale` and costs no commit. Overlapping edits are a `conflict`: the
 repo's copy stays as it is until a session here puts the standing wording into
 the master and runs `hub resolve <repo> <path>`. A file deleted in one repo is
