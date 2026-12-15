@@ -6,7 +6,7 @@ description: "Builds and writes product documentation to the Izuma standard: a M
 
 # $izuma-docs-writer — documentation to the Izuma standard
 
-**Version:** 1.0.0
+**Version:** 1.1.0
 
 <!-- codex-port: Codex frontmatter permits only name and description, so the
      version lives here in the body. Read it from this line when stamping a
@@ -136,8 +136,9 @@ audit what the pages say: step 10 hands that to `check` mode.
      `make clean` to prove this change.
 6. **Keep internal documents out.** `exclude_docs` in `mkdocs.yml` names each
    internal tree that exists under the docs directory: `/engineering/`, `/pm/`,
-   `/tests/` and `/tutorials/`. They hold requirements, product management
-   documents, test records and tutorials. No reader page lives under them.
+   `/ops/`, `/tests/` and `/tutorials/`. They hold engineering and operations
+   requirements, product management documents, test records and tutorials. No
+   reader page lives under them.
 7. **Build and check.** Run `make docs`, then `make docs-site-check`. Fix each
    problem line at its source and rerun until the check prints `problems 0`.
 8. **Look at it.** Run the [visual check](#visual-check).
