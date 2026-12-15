@@ -872,6 +872,7 @@ SYNC_TITLE = "Sync the shared docs with the docs template"
 SYNC_BODY = ("Shared docs brought up to the master by docstemplate hub sync.\n\n"
              "The commit changes shared docs only, so it starts no pipeline. [skip ci]")
 LOCK = "hub.lock"
+LANDERS = 4  # repos landing at once; more trips the host's limit on pull requests a minute
 
 
 def hold_lock(home):
@@ -979,37 +980,42 @@ def hub_sync(opts):
             master.follow()
 
         # Distribute: the repos that changed, or every repo with --all or --only.
-        for key, tree, rdocs, active, behind in work:
+        def bring(item):
+            """Bring one repo up to the master. Returns (lines, open count, used overrides)."""
+            key, tree, rdocs, active, behind = item
             if not (active or opts["all"] or wanted):
-                if behind:
-                    lines.append(f"stale\t{key}\t{behind}")
-                continue
+                return ([f"stale\t{key}\t{behind}"] if behind else []), 0, []
+            out, left = [], 0
             events, open_items, used = pull_tree(rows, mdocs, rdocs, [top, tree.top], False,
                                                  home.overrides(key))
             for kind, rel in events:
                 if kind not in ("edited", "new"):
-                    lines.append(f"{kind}\t{key}\t{rel}")
-            for item in open_items:
-                if not item.startswith(("conflict\t", "removed\t")):
-                    lines.append(f"{item.split(chr(9))[0]}\t{key}\t{item.split(chr(9))[2]}")
-                    open_count += 1
+                    out.append(f"{kind}\t{key}\t{rel}")
+            for found in open_items:
+                if not found.startswith(("conflict\t", "removed\t")):
+                    out.append(f"{found.split(chr(9))[0]}\t{key}\t{found.split(chr(9))[2]}")
+                    left += 1
             if dry:
-                continue
+                return out, left, []
             try:
                 if not tree.dirty(shared):
-                    continue
+                    return out, left, []
                 tree.commit(f"{SYNC_TITLE}\n\n{SYNC_BODY}")
                 landed, detail = tree.land(how, SYNC_BRANCH, SYNC_TITLE, SYNC_BODY)
             except Fail as err:
-                lines.append(f"skipped\t{key}\t{err}")
-                open_count += 1
-                continue
-            lines.append(f"{'landed' if landed else 'pr-open'}\t{key}\t{detail}")
-            if landed:
-                home.consume(key, used)
-                tree.follow()
-            else:
-                open_count += 1
+                return out + [f"skipped\t{key}\t{err}"], left + 1, []
+            out.append(f"{'landed' if landed else 'pr-open'}\t{key}\t{detail}")
+            if not landed:
+                return out, left + 1, []
+            tree.follow()
+            return out, left, used
+
+        # Each repo lands apart from the others, a few at a time.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=LANDERS) as pool:
+            for item, (out, left, used) in zip(work, pool.map(bring, work)):
+                lines.extend(out)
+                open_count += left
+                home.consume(item[0], used)
         if not dry:
             kept = [row for row in home.rows("conflicts.tsv") if row[0] not in set(keys)]
             if kept or queue or home.rows("conflicts.tsv"):
