@@ -232,8 +232,10 @@ screenshot enters this conversation.
    > 3. Is the body text a geometric sans-serif (Poppins), not a serif or a system font?
    > 4. Is the page title in blue?
    > 5. Is the navigation on the left and, on B and C, a table of contents on the right?
-   > 6. Does anything overlap, overflow or render unstyled? A navigation entry
-   >    that scrolls under the sticky sidebar title is normal and does not count.
+   > 6. Does anything overlap, overflow or render unstyled? Two things are
+   >    normal and do not count: a navigation entry that scrolls under the sticky
+   >    sidebar title, and a long line in a code block that runs to the edge of
+   >    the block, which scrolls sideways.
    > In C the header is a darker cobalt, the background is dark, and the title
    > and links are light blue. Report the eighteen answers and nothing else.
    > Do not return an image.
