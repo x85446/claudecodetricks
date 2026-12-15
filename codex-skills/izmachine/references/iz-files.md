@@ -4,14 +4,14 @@ Read this before authoring or editing a project's `./.iz`. The placement workflo
 
 ## `up` — create and provision from a .iz file
 
-`create` gives you a bare guest. `izmachine up` takes a **.iz file** — a
+`create` gives you a bare guest. `izmm up` takes a **.iz file** — a
 description of a machine, not a script — and goes from nothing to provisioned in
 one command. The file is **TOML plus five assignment operators** (the Papyrus
 layered-definition format, see [Layers](#layers)). A **project machine** is
 `[machine.<key>]` in `./.iz` in the current directory, or in the file the
 global `--izfile <file>` (or the command's own `-f/--file`, the same selection)
-names instead. A named machine (`izmachine up <key>`) resolves across the
-project and global layers; a bare verb (`izmachine up`, `down`, `info`,
+names instead. A named machine (`izmm up <key>`) resolves across the
+project and global layers; a bare verb (`izmm up`, `down`, `info`,
 `validate`) acts on the project machines when a project file exists, else on
 the global ones. Inputs (`[[file]]` payloads, provision files) resolve relative
 to the file that defines the field. `validate --format json` and `info --format
@@ -23,10 +23,10 @@ value}`; its `ignored` lists the assignments that never took effect — a `?=`
 that found the key set, or a personal value a `:=` kept out. Papyrus computes
 the merge and this provenance; `definition show --format json` returns the
 same origins for the whole stack (see [Viewing and editing the stack](#viewing-and-editing-the-stack));
-`izmachine config path --format json` lists `global.iz` under the `global`
+`izmm config path --format json` lists `global.iz` under the `global`
 layer. A named file such as `backup.iz` is **never** a fallback: with no
 project file and no global file, every file-scoped command exits 14 naming
-`izmachine init` and `--izfile`, and lists the named files it did not read.
+`izmm init` and `--izfile`, and lists the named files it did not read.
 Two different paths (`--izfile a.iz -f b.iz`) are exit 2; the same path twice
 is fine. There is no parent-directory search.
 
@@ -37,7 +37,7 @@ A definition is assembled from four layers, applied in this order:
 | order | layer | file | supplies |
 |---|---|---|---|
 | 1 | envelope defaults | `global.iz` `[defaults]` | `provider`, `remote`, `needs`, `resources` — a machine can override each |
-| 2 | machine definition | `[machine.<key>]` in the project file, else `global.iz` | everything |
+| 2 | machine definition | `[machine.<key>]` in the project file or its named bases, else `global.iz` | everything |
 | 3 | personal contents | `global.iz` `[personal]` | `packages`, `user`, `file`, `provision` — merged after the machine, before local |
 | 4 | local overrides | `.izlocal` beside the project file | any field, private to this checkout |
 
@@ -47,7 +47,7 @@ A definition is assembled from four layers, applied in this order:
 with the same key wholesale, before the field merge** — never key by key. A
 project `:=` value excludes the corresponding personal value; `.izlocal` can
 still override it. A project `dependency.up` must name a project-declared key.
-`izmachine init` adds `.izlocal` to `.gitignore` once; `validate` warns when
+`izmm init` adds `.izlocal` to `.gitignore` once; `validate` warns when
 Git tracks it. A machine defined only in `.izlocal` needs explicit selection
 when a project file exists.
 
@@ -85,15 +85,22 @@ cpus ?= 4
 Here `packages` becomes `["git"]`, and `cpus` stays 2 because `?=` fills only
 an absent value.
 
-**`--bare` reads only the selected project file.** `up --bare`,
+**`--bare` reads the selected project file and its declared bases.** `up --bare`,
 `validate --bare` and `info --bare` skip `global.iz` (defaults and personal
 contents) and `.izlocal`. Use it to prove the project file reproduces the
 intended definitions on a machine with no global layer — the reproducibility
 check before you call a `.iz` done.
 
+Declare each shared file under `[extends.<name>]` in the project file. Set
+`location` to a file path or to `{ git = "…", rev = "<full commit ID>", path = "templates/iz" }`.
+Earlier headers win conflicts between bases. To select a working copy, set
+the same name's location in `.izlocal`. The other slots keep their pins.
+Use `izmm definition show --view document --format json` to inspect the
+effective machine definitions and project-owned policy tables.
+
 ### Viewing and editing the stack
 
-`izmachine definition show [machine]` renders the stack the way the merge saw
+`izmm definition show [machine]` renders the stack the way the merge saw
 it. Papyrus records, for every field, the layer that won and every assignment
 it displaced; the three views are that record. Layer names are `default`,
 `library:<dir>` (one per `IZMACHINE_FUNCTION_PATH` directory that supplies
@@ -126,7 +133,7 @@ local    .izlocal:2  image = "alpine:3.20"  # was "alpine:3.19" .iz:5 =
 ```
 
 
-`izmachine definition edit <machine> [field]` changes exactly one layer.
+`izmm definition edit <machine> [field]` changes exactly one layer.
 `--set <field>=<value>` writes the value into the winning layer's file through
 the Papyrus writer, which keeps every comment, blank line, key order and
 foreign table byte for byte; it repeats, and the edits apply atomically. The
@@ -143,10 +150,10 @@ file of the layer that won it at that line; without a field it opens
 Editor mode is for humans; an agent passes `--set`.
 
 ```sh
-izmachine definition show dev --view layers
-izmachine definition show --layer local
-izmachine definition edit dev --set 'image="alpine:3.20"'
-izmachine definition edit dev --set 'packages=["git"]' --layer local
+izmm definition show dev --view layers
+izmm definition show --layer local
+izmm definition edit dev --set 'image="alpine:3.20"'
+izmm definition edit dev --set 'packages=["git"]' --layer local
 ```
 
 ### Operators
@@ -196,7 +203,7 @@ Asking for a key the file does not define is exit 14, and a target no
 definition declares is exit 14 too — `up` never invents a definition:
 
 ```
-izmachine up mybox
+izmm up mybox
 → {"error":{"code":"izfile_error","exit":14,
     "message":".iz: no machine \"mybox\"; this file defines dev"}}
 ```
@@ -216,20 +223,20 @@ already up satisfies a dependency; a rerun creates nothing that exists and
 tears nothing down.
 
 ```bash
-izmachine up                                  # every definition, prerequisites first
-izmachine up dev                              # [machine.dev] and its prerequisites
-izmachine up D71:dev                          # the definition that targets dev on D71
-izmachine up dev --provider incus             # another provider of the same kind
-izmachine up dev --dry-run --print-artifact   # compile and show, create nothing
-izmachine up --dry-run                        # the ordered plan, create nothing
-izmachine --izfile backup.iz up               # read backup.iz instead of ./.iz
-izmachine validate                            # every diagnostic, nothing created
+izmm up                                  # every definition, prerequisites first
+izmm up dev                              # [machine.dev] and its prerequisites
+izmm up D71:dev                          # the definition that targets dev on D71
+izmm up dev --provider incus             # another provider of the same kind
+izmm up dev --dry-run --print-artifact   # compile and show, create nothing
+izmm up --dry-run                        # the ordered plan, create nothing
+izmm --izfile backup.iz up               # read backup.iz instead of ./.iz
+izmm validate                            # every diagnostic, nothing created
 ```
 
 **`--dry-run` is the speculative form and the one to reach for first.** It
 compiles and stages without creating anything, and `--print-artifact` writes the
 generated artifact to stdout instead of leaving it in a build directory — so you
-can read exactly what a definition will do before it does it. `izmachine
+can read exactly what a definition will do before it does it. `izmm
 validate` prints the full diagnostics for every machine in the file. A malformed
 file is exit 14 / `error.code: izfile_error`, with the file:line:col in
 `message`.
@@ -237,7 +244,7 @@ file is exit 14 / `error.code: izfile_error`, with the file:line:col in
 ## The file, and the one key that is required
 
 The file is TOML with the operators above — a shared envelope in which
-izmachine owns the `[machine]` section and preserves every other top-level
+izmm owns the `[machine]` section and preserves every other top-level
 table untouched. A
 `[machine.<name>]` section holds:
 
@@ -245,8 +252,8 @@ table untouched. A
 |---|---|---|
 | `provider` | **REQUIRED** | which provider runs it: `lume`, `lima`, `utm`, `container`, `docker`, `incus`, or a plugin's name |
 | `name` | optional | the guest's real name; defaults to the section key |
-| `remote` | optional | a remote from `izmachine remote list`, or `<remote>:<guest>` naming the guest too; mutually exclusive with `needs` |
-| `needs` | optional | placement constraints: `kind`, `arch`, `class`; izmachine ranks compatible remotes by load; mutually exclusive with `remote` |
+| `remote` | optional | a remote from `izmm remote list`, or `<remote>:<guest>` naming the guest too; mutually exclusive with `needs` |
+| `needs` | optional | placement constraints: `kind`, `arch`, `class`; izmm ranks compatible remotes by load; mutually exclusive with `remote` |
 | `dependency.up` | optional | `"machine.<key>.up"` or an array of them: definitions to bring up first |
 | `kind` | optional | `vm` or `container` |
 | `os` | optional | an os id (`ubuntu`, `alpine`, …) or a platform (`linux`) |
@@ -260,46 +267,46 @@ entries, and an ordered `[[provision]]` list of typed steps (`shell`,
 or imported from a file next to the .iz file, exactly one of the two.
 
 **Write `provider = "..."` into every `[machine.<name>]` section you author.** A
-machine without it does not compile — the operator names the provider, izmachine
+machine without it does not compile — the operator names the provider, izmm
 does not guess it for a file:
 
 ```
-izmachine validate
+izmm validate
 → {"error":{"code":"izfile_error","exit":14,
     "message":"machine \"dev\" names no provider: add a provider = \"<name>\" line",
-    "hint":"izmachine doctor lists the providers ready here; or use --provider",
+    "hint":"izmm doctor lists the providers ready here; or use --provider",
     "guest":"dev"}}
 ```
 
-`izmachine init` writes a scaffold that already names a provider ready on this
+`izmm init` writes a scaffold that already names a provider ready on this
 host, so scaffolding and editing beats writing one from scratch. The full spec is
-`docs/iz.md` in the izmachine repo.
+`docs/iz.md` in the izmm repo.
 
 **`--provider` on the command line overrides the file, but only within the
 machine's `kind`.** Pointing a `kind = "vm"` machine at `docker` is exit 2 naming
 what docker actually runs; change `kind` in the file if you meant a container.
 
-The same file comes up on any provider, because izmachine compiles it to
+The same file comes up on any provider, because izmm compiles it to
 whatever that provider already consumes: the `cloud-init` artifact — user-data
 plus meta-data — for lume, lima, utm and incus, or the `oci` artifact, a build
 context plus devcontainer.json, for `container` and docker. `up` and `validate`
 report which one under `lowering`. The portable parts (packages, users, files,
 shell and ansible provisioning) produce the same guest state either way. **The machine envelope does not**:
 `resources.cpus` and `.memory` are advisory on a container provider and
-`resources.disk` means nothing there. izmachine names each one
+`resources.disk` means nothing there. izmm names each one
 in a note when it is crossed rather than dropping it silently — read those notes
 rather than assuming the envelope carried over.
 
-After the guest is up, `izmachine provision` re-runs the file's provision list
+After the guest is up, `izmm provision` re-runs the file's provision list
 live through the provider's exec channel — the guest is not recreated and its
-identity does not change. `izmachine down` stops the file's machines without
-destroying them; `izmachine destroy --yes` is the file-scoped teardown.
+identity does not change. `izmm down` stops the file's machines without
+destroying them; `izmm destroy --yes` is the file-scoped teardown.
 
 ## Lifecycle, functions and facts
 
 Read this when a definition carries a `lifecycle`, `functions` or `facts`
 table, when `up` reuses a guest you expected rebuilt, or before `call`, `fact`
-or `function`. The full contract is `docs/iz.md` in the izmachine repo.
+or `function`. The full contract is `docs/iz.md` in the izmm repo.
 
 ### Lifecycle — what `up` and `down` do to a guest that already exists
 
@@ -372,8 +379,8 @@ from the state file's identity cache, either no older than the daemon's
 `stale_after` (default 1m), so the read costs about 0.2–0.4 s. A miss, a
 snapshot naming a different instance than the cache, or `--refresh` asks the
 provider; producing a value always binds it to the guest as the provider
-reports it now. izmachine forgets a cached identity when it creates, replaces
-or destroys the guest; one replaced outside izmachine is noticed by the
+reports it now. izmm forgets a cached identity when it creates, replaces
+or destroys the guest; one replaced outside izmm is noticed by the
 daemon's next refresh or once the identity passes `stale_after`.
 
 `fact get <machine> <name>...` takes several names: the guest resolves once,
@@ -399,7 +406,7 @@ function bodies live in one bbolt file, `~/.izmachine/state.db` (mode 0600),
 in three buckets: `facts`, `identity` and `functions`. The `state` setting
 selects another file (`IZMACHINE_STATE`, or `state` in `config.toml`), and
 `IZMACHINE_FACTS_DIR` relocates it to `<that directory>.state.db`. Every
-izmachine process opens the file for one operation and closes it; a process
+izmm process opens the file for one operation and closes it; a process
 that finds it held for 2 s exits 1 naming the file. A function the definition
 pins by hash runs from its cached body for up to `stale_after` without a
 directory fetch; a cached body that fails its pin exits 14. Labels, locks, the
@@ -408,9 +415,9 @@ pool ledger and the daemon's snapshot cache keep their own files.
 Read the store through two commands, never by opening the file:
 
 ```sh
-izmachine state path --format json      # {path, exists}
-izmachine state export --format json    # {path, buckets:[{name,count,records:[{key,value}]}]}
-izmachine state export --reveal         # decrypt secret values — never in a transcript
+izmm state path --format json      # {path, exists}
+izmm state export --format json    # {path, buckets:[{name,count,records:[{key,value}]}]}
+izmm state export --reveal         # decrypt secret values — never in a transcript
 ```
 
 `export` masks every secret as `<secret>` and carries no ciphertext unless

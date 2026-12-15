@@ -30,8 +30,8 @@ resolved to, `platform` the axis the provider was chosen on, and
 
 ## Providers do not implement the same verbs
 
-`izmachine help --json` lists each one's declared verb set under
-`providers[].verbs`, and `izmachine direct` renders the same thing as a matrix.
+`izmm help --json` lists each one's declared verb set under
+`providers[].verbs`, and `izmm direct` renders the same thing as a matrix.
 Read it rather than assuming — the differences are large:
 
 | provider | kinds | platforms | shape of its verb set |
@@ -50,7 +50,7 @@ Four consequences worth carrying:
   Windows container is a usage error. Without `--profile`, creation applies the
   host's `default` and `windows` profiles. Commands reach the guest through the
   Incus Windows agent, so Windows setup lives in the prepared image, not in
-  izmachine.
+  izmm.
 - **`incus` serves macOS as `kind = "container"`, never as a VM.** The guest
   runs inside an Incus application container with a nested QEMU runtime, from
   a prepared runtime image (`image = "tmc-images:osx-runtime-sequoia"`), with
@@ -62,7 +62,7 @@ Four consequences worth carrying:
   the runtime image and profiles; `lume` stays the default.
 - **`native` is the host itself, not a guest.** `provider = "native"`,
   `kind = "native"`, with `remote = "local"` or a registered SSH remote
-  (`izmachine remote add cypressMBP ssh:cypressMBP`) and an explicit `os`
+  (`izmm remote add cypressMBP ssh:cypressMBP`) and an explicit `os`
   (`osversion` optional, matched as a prefix). `validate`, `info`, `up`
   (reachability and OS checks, then the `[[provision]]` steps on the host),
   `ssh` and `provision` run directly on the host; `down` and `destroy` report
@@ -72,8 +72,8 @@ Four consequences worth carrying:
   `file` and `packages`. Machine keys stay lowercase — `[machine.mbp]` with
   `remote = "cypressMBP"`, never `[machine.cypressMBP]`. Use it only when the
   user wants the physical host itself; a guest's placement is still
-  izmachine's call. Native hosts do not appear as guests in inventory. The
-  full contract is `docs/native-machines.md` in the izmachine repo.
+  izmm's call. Native hosts do not appear as guests in inventory. The
+  full contract is `docs/native-machines.md` in the izmm repo.
 - **`utm` serves Linux as well as Windows and macOS**, so it shows up as an
   alternative for `vm`/`linux`. But it cannot create or exec, so it manages VMs
   that already exist rather than building you one.
@@ -87,7 +87,7 @@ than copying its disk; a `container`/`docker` snapshot create captures the
 filesystem but not running processes; `ssh` on the container providers execs a
 shell because there is no sshd; `incus create` leaves the instance stopped.
 
-**Run `izmachine doctor --format json` before you commit to a provider.** A provider
+**Run `izmm doctor --format json` before you commit to a provider.** A provider
 being installed does not mean it is usable — a daemon can be down, and you find
 out as exit 13 / `provider_unavailable` partway through your work instead of in
 one cheap read-only call up front. `doctor` reports `ready` per provider with the
@@ -123,7 +123,7 @@ Either way, the image actually used comes back in the create response as
 `guest.label`, and the OS comes back as the `guest.os` object — read
 `guest.os.id` and `guest.os.family`, not `guest.os.pretty`.
 
-You do not need to ask the guest yourself. Once it is running, `izmachine` reads
+You do not need to ask the guest yourself. Once it is running, `izmm` reads
 `/etc/os-release` (or `sw_vers`, or the Windows registry) plus `uname -r`/`-m`
 and that **is** `guest.os`. A stopped guest reports what its provider knows,
 with `kernel` and `arch` empty; start it and ask again if you need those.
@@ -143,17 +143,17 @@ the bare verb form does not exist. `snapshot-to-clone` is the one hyphenated
 form that remains, because it is a single compound operation rather than a
 snapshot verb.
 
-What a snapshot *is* differs by provider and `izmachine` tells you rather than
+What a snapshot *is* differs by provider and `izmm` tells you rather than
 leaving it in a document: a container snapshot captures the filesystem, not
 running processes; a VM snapshot may or may not include memory state depending on
-the driver. Read `providers[].emulated` in `izmachine help --json` before relying
+the driver. Read `providers[].emulated` in `izmm help --json` before relying
 on a verb's exact semantics.
 
 ## `--provider` costs, measured
 
 **It is dramatically faster.** Without `--provider`, a lookup asks all six
 providers and waits for every one of them. Measured on this host with
-`izmachine direct info <guest>`, five calls per form:
+`izmm direct info <guest>`, five calls per form:
 
 | form | per call |
 |---|---|
@@ -197,7 +197,7 @@ are looking at two distinct guests rather than one seen twice.
 Create a throwaway, prove it works, tear it down:
 
 ```bash
-IZ=$(command -v izmachine || echo /Users/travis/workspace/izuma/izmachine/bin/izmachine)
+IZ=$(command -v izmm || echo /Users/travis/workspace/izuma/izmachine/bin/izmm)
 
 # What is ready on this host?
 $IZ doctor --format json
@@ -250,10 +250,10 @@ esac
   array is there. Under `--format json` each warning carries the toolkit's own
   words in full; the human table is where they are reduced to a refusal plus a
   next action.
-- **`izmachine list` reaches remote providers too.** An `incus` remote can return
+- **`izmm list` reaches remote providers too.** An `incus` remote can return
   hundreds of instances that are real infrastructure, not local scratch. It also
   makes the command slow (~2 s on this host). Pass `--local` when you only care
   about this host's guests, or narrow with `--provider` or `--os`.
 - **`error.code` is the stable identifier, not `message`.** Match on the code.
-- **`izmachine --version` prints version, commit, build date and Go toolchain** — worth
+- **`izmm --version` prints version, commit, build date and Go toolchain** — worth
   capturing when you report a problem.

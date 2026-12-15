@@ -27,13 +27,13 @@ functions = ["work"]
 ```
 
 ```sh
-izmachine validate --format json
-izmachine daemon start --format json
-izmachine pool register build --format json
-izmachine pool up build --dry-run --format json
-izmachine pool up build --format json
-izmachine pool submit build work --request-id build-42 --format json -- hello 37
-izmachine pool request build-42 --format json
+izmm validate --format json
+izmm daemon start --format json
+izmm pool register build --format json
+izmm pool up build --dry-run --format json
+izmm pool up build --format json
+izmm pool submit build work --request-id build-42 --format json -- hello 37
+izmm pool request build-42 --format json
 ```
 
 Use a caller-generated request ID. Identical resubmission returns its existing
@@ -46,23 +46,23 @@ credentials. An uncertain result remains occupied and is not replayed.
 ## Acquire and release
 
 ```sh
-izmachine pool acquire build --request-id worker-42 --format json
-izmachine pool request worker-42 --format json
-izmachine pool renew worker-42 --generation <generation> --format json
-izmachine direct run <guest> --provider docker --remote <endpoint> \
+izmm pool acquire build --request-id worker-42 --format json
+izmm pool request worker-42 --format json
+izmm pool renew worker-42 --generation <generation> --format json
+izmm direct run <guest> --provider docker --remote <endpoint> \
   --lease worker-42@<generation> --format json -- uname -a
-izmachine pool release worker-42 --generation <generation> --format json
+izmm pool release worker-42 --generation <generation> --format json
 ```
 
 Wait for `leased`, then use the generation and allocation returned by the owner.
 Each instance holds one lease. Direct and file-scoped mutations on a pool member
 require its current claim. Low CPU, expiry and a lost response do not prove that
-guest work ended. `izmachine pool cancel <request-id>` cancels queued demand or
+guest work ended. `izmm pool cancel <request-id>` cancels queued demand or
 requests confirmed termination of active work.
 
 ## Drain and recover
 
-`izmachine pool down build` rejects new demand and drains idle capacity. Existing
+`izmm pool down build` rejects new demand and drains idle capacity. Existing
 leases retain their revision and accounting. Release defaults to destruction;
 `lifecycle.on_down = "stop"` retains the guest and its budget. Destroy a retained,
 unoccupied allocation with its ID, current generation and `--yes`.
@@ -72,7 +72,7 @@ An Incus machine can declare
 baseline after bootstrap and requires an identity-preserving reset before reuse.
 Unsupported pool reset refuses; ordinary manual lifecycle fallback is separate.
 
-Inspect `izmachine pool status build --format json` for unknown allocations,
+Inspect `izmm pool status build --format json` for unknown allocations,
 failures and admission diagnostics. Recovery verifies provider identity and
 generation without replaying work. Use `--provider-remote` only when the selected
 alias proves the same resource domain. Cancel occupied work before recovery.
@@ -85,8 +85,8 @@ active leases keep their captured revision.
 
 ## Owners, limits and capabilities
 
-Use `izmachine pool endpoint register <name>` for an existing local or SSH remote.
-Select that owner with `--remote <name>`; `izmachine pool status --fleet` reads
+Use `izmm pool endpoint register <name>` for an existing local or SSH remote.
+Select that owner with `--remote <name>`; `izmm pool status --fleet` reads
 explicit endpoints. Transport uses authenticated SSH and private local IPC,
 with one receiving owner and no recursive peer discovery or public job listener.
 Aliases of one physical Docker engine or Incus server share admission accounting.
@@ -100,6 +100,6 @@ the existing OS-account trust boundary; project configuration cannot widen it.
 
 Native daemon and lease flows support Linux, macOS and Windows. Certified pool
 guests are Docker Linux containers and Incus Linux VMs. Inspect each provider's
-`pool` capability object in `izmachine help --json`; ordinary provider or plugin
+`pool` capability object in `izmm help --json`; ordinary provider or plugin
 verbs do not imply pool support. The native protocol does not include GitHub
 runner registration, a CI adapter or automatic owner failover.
