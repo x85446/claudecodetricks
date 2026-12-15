@@ -4,6 +4,8 @@ Each test builds its own world: a template repo with a bare origin, and target
 repos with bare origins. Nothing touches the network or the real registry."""
 
 import hashlib
+import importlib.machinery
+import importlib.util
 import os
 import subprocess
 import sys
@@ -728,6 +730,51 @@ class RealTemplate(unittest.TestCase):
         done = subprocess.run([sys.executable, TOOL, "manifest", "check"],
                               capture_output=True, text=True, check=False)
         self.assertEqual((done.returncode, done.stdout), (0, ""))
+
+
+class Gate(unittest.TestCase):
+    """A default branch that requires status checks gets a sync commit that runs them."""
+
+    def setUp(self):
+        loader = importlib.machinery.SourceFileLoader("docstemplate_tool", TOOL)
+        spec = importlib.util.spec_from_loader("docstemplate_tool", loader)
+        self.tool = importlib.util.module_from_spec(spec)
+        loader.exec_module(self.tool)
+        self.calls = []
+
+    def tree(self, url, code=0, out=b""):
+        def fake_run(cmd, cwd=None, check=True):
+            self.calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, code, out, b"")
+        self.tool.git_out = lambda top, *args: url
+        self.tool.run = fake_run
+        tree = self.tool.Tree("/nowhere")
+        tree.branch = "main"
+        return tree
+
+    def test_message_skips_ci_on_an_open_branch(self):
+        self.assertIn("[skip ci]", self.tool.sync_message(False))
+
+    def test_message_runs_ci_on_a_gated_branch(self):
+        message = self.tool.sync_message(True)
+        self.assertNotIn("[skip ci]", message)
+        self.assertTrue(message.startswith(self.tool.SYNC_TITLE))
+
+    def test_required_checks_gate_the_branch(self):
+        self.assertTrue(self.tree("git@github.com:acme/r1.git", out=b"1\n").gated())
+        self.assertIn("repos/acme/r1/branches/main/protection/required_status_checks",
+                      self.calls[0])
+
+    def test_no_required_checks_leave_the_branch_open(self):
+        self.assertFalse(self.tree("git@github.com:acme/r1.git", out=b"0\n").gated())
+
+    def test_an_unprotected_branch_is_open(self):
+        self.assertFalse(self.tree("git@github.com:acme/r1.git", code=1,
+                                   out=b'{"message":"Branch not protected"}').gated())
+
+    def test_an_origin_off_github_is_never_asked(self):
+        self.assertFalse(self.tree("/srv/git/r1.git", out=b"1\n").gated())
+        self.assertEqual(self.calls, [])
 
 
 if __name__ == "__main__":
