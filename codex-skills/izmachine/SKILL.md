@@ -578,7 +578,7 @@ Each loads only when read. Read the one the task needs.
   before operating a capacity pool.
 - [references/remotes.md](references/remotes.md) — addressing a guest on a remote,
   listing selectors, `remote find`, the directory file, the inventory daemon and
-  its idle policy, and SSH hosts.
+  its idle policy, gossip between daemons, and SSH hosts.
 - [references/providers.md](references/providers.md) — the default provider per
   (kind, platform), each provider's verb set, default images, the snapshot noun,
   `--provider` timings, a worked run and gotchas.
