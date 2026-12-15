@@ -56,8 +56,10 @@ docstemplate/docstemplate hub sync --all      # also bring idle repos up to the 
 docstemplate/docstemplate hub sync --dry-run  # print the plan, push nothing
 ```
 
-`hub sync` works on a temporary checkout of each repo's `origin` default
-branch. It never touches a working tree, an open branch or uncommitted work.
+`hub sync` reads each repo's default branch as origin holds it and builds its
+commits without a checkout. Uncommitted work, open branches and local hooks
+play no part. One call to origin names the default branch, so a clone whose
+record of it is out of date still syncs to the right branch.
 
 1. **Collect.** For each registered repo in turn, edits and new files go into
    the master. A repo's edit merges against the master as the repos before it
@@ -68,16 +70,61 @@ branch. It never touches a working tree, an open branch or uncommitted work.
    brings its shared files and stamp up to the master. A repo with nothing to
    collect is reported as `stale` and left alone, so an idle repo costs no
    commit. `--all` and `--only <repo>` update it.
+4. **Follow.** A registered clone fast-forwards its default branch to the
+   landed commit. A clone on another branch keeps its working tree and gains
+   the commit on its local default branch. A clone with unpushed commits or
+   overlapping uncommitted work stays as it is.
+
+The sync commit carries `[skip ci]`: it changes shared docs only, so it starts
+no pipeline and no deployment.
 
 `--land` picks how a commit reaches the default branch: `pr` opens a pull
 request and merges it, `push` pushes straight to the branch, and `branch`
-pushes `docstemplate/sync` and stops. A sync branch that is still on a remote
-makes the next run report `pending` and skip that repo.
+pushes `docstemplate/sync` and stops. `pr` needs a GitHub origin. A sync branch
+that is still on a remote is `pending`: a `pr` run opens its pull request when
+none is open and merges it, and the repo stays `pending` while that fails.
+
+One repo's failure never stops the run. An unreachable origin, a refused push
+or a missing default branch is `skipped` for that repo, and every other repo
+proceeds. A lock in the registry directory lets one hub run work at a time; a
+second run prints `busy` and exits 1.
 
 Each output line is `<fact><TAB><repo or master><TAB><detail>`:
 `collected`, `merged`, `added`, `updated`, `deleted`, `landed`, `stale`,
-`conflict`, `pending`, `pr-open` and `skipped`. The run exits 1 when a
+`conflict`, `pending`, `pr-open`, `skipped` and `busy`. The run exits 1 when a
 conflict, a pending branch, an open pull request or a skipped repo remains.
+
+## The watch
+
+```bash
+docstemplate/docstemplate watch install            # tick every 60 seconds
+docstemplate/docstemplate watch install --every 300
+docstemplate/docstemplate watch status             # the schedule and the last run
+docstemplate/docstemplate watch uninstall
+docstemplate/docstemplate watch run                # one tick, by hand
+```
+
+`watch install` schedules `watch run` as the launchd agent
+`com.x85446.docstemplate-watch`. launchd runs one tick at a time, starts at
+login, and runs a tick that the machine slept through when it wakes.
+
+A tick asks this repo's origin for the tip of the default branch, which is one
+network call. It runs `hub sync --all` when one of three things holds:
+
+| Trigger | Checked | Effect |
+| --- | --- | --- |
+| The template's `docs/` or `manifest.tsv` differs from the last run. | Every tick. | Every repo is brought up to the master. |
+| The last run left something open. | 15 minutes after that run. | The open repos are tried again. |
+| 15 minutes passed since the last run. | Every tick. | Edits made in the repos are collected and spread. |
+
+A commit that touches nothing in the template starts no run. A tick that finds
+nothing due prints nothing. A run prints `run<TAB><UTC time><TAB><reason>` and
+the hub's lines to `~/.claude/log/docstemplate/watch.log`, and only when it has
+lines to print. The state of the last run is `watch.tsv` in the registry
+directory.
+
+Asking every repo for its edits costs one call to origin per repo, so that
+part runs every 15 minutes and never every tick.
 
 ## Conflicts
 
@@ -105,7 +152,8 @@ docstemplate/docstemplate repo pull <repo>     # bring it up to the master, merg
 `repo pull` writes only the repo: it adds, updates and merges shared files,
 copies `copy` rows that are absent, creates `dir` rows, and rewrites the stamp.
 Local edits stay in place for the hub to collect once they are on origin. A
-symlink that points into a template is replaced by real files.
+symlink that points at the same layout path in a template or in another repo's
+`docs/` is replaced by real files.
 
 ## Registry
 
@@ -115,8 +163,9 @@ docstemplate/docstemplate repo list
 ```
 
 The registry, the conflict queue and the rulings live in
-`~/.claude/docstemplate/`, outside every repo: `repos.tsv`, `conflicts.tsv`
-and `resolved.tsv`. `--home <dir>` or `DOCSTEMPLATE_HOME` names another
+`~/.claude/docstemplate/`, outside every repo: `repos.tsv`, `conflicts.tsv`,
+`resolved.tsv`, `watch.tsv` and `hub.lock`. A repo is registered once, by one
+clone, however many clones of it exist. `--home <dir>` or `DOCSTEMPLATE_HOME` names another
 directory.
 
 ## Other commands and flags
@@ -126,8 +175,8 @@ row has a source of the right type, no row sits inside a synced or copied
 directory, and every template file has a covering row.
 
 Flags parse in every position: `--all`, `--only <repo>`, `--land <how>`,
-`--dry-run`, `--docs <dir>`, `--ref <ref>`, `--template <dir>`, `--home <dir>`
-and `-v`. Output is one tab-separated fact per line and nothing on success.
+`--every <seconds>`, `--dry-run`, `--docs <dir>`, `--ref <ref>`,
+`--template <dir>`, `--home <dir>` and `-v`. Output is one tab-separated fact per line and nothing on success.
 Exit 0 means nothing is open, 1 means a problem was printed, and 2 means a
 usage error.
 

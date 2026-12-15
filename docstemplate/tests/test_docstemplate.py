@@ -333,7 +333,7 @@ class Pull(WorkingTree):
         self.assertTrue(all(line.startswith("ok\t") for line in self.lines(out)))
 
 
-class Hub(Case):
+class HubCase(Case):
     def setUp(self):
         super().setUp()
         self.r1, self.r2, self.r3 = (self.make_repo(name) for name in ("r1", "r2", "r3"))
@@ -353,6 +353,8 @@ class Hub(Case):
         write(os.path.join(repo, "docs", rel), text)
         self.push(repo, "edit " + rel)
 
+
+class Hub(HubCase):
     def test_register_and_list(self):
         self.run_tool("repo", "register", self.r1)
         code, out, _ = self.run_tool("repo", "list")
@@ -538,6 +540,162 @@ class Hub(Case):
         mode = self.git(self.r1 + ".git", "ls-tree", "main", "docs/.rules.md").split()[0]
         self.assertEqual(mode, "100644")
 
+    def test_sync_commit_starts_no_pipeline_and_runs_no_hook(self):
+        hook = os.path.join(self.r1, ".git", "hooks", "pre-commit")
+        write(hook, "#!/bin/sh\nexit 1\n")
+        os.chmod(hook, 0o755)
+        code, out, err = self.sync("--only", self.r1)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("[skip ci]", self.git(self.r1 + ".git", "log", "-1", "--format=%B", "main"))
+
+    def test_clone_on_the_default_branch_follows_the_landed_commit(self):
+        code, out, err = self.sync("--only", self.r1)
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(read(os.path.join(self.r1, "docs", "shared", "a.md")), A)
+        self.assertEqual(self.git(self.r1, "rev-parse", "HEAD"), self.remote_head(self.r1))
+
+    def test_clone_on_another_branch_keeps_its_tree_and_gains_the_default_branch(self):
+        self.git(self.r1, "checkout", "-q", "-b", "feature/x")
+        code, out, err = self.sync("--only", self.r1)
+        self.assertEqual(code, 0, out + err)
+        self.assertFalse(os.path.exists(os.path.join(self.r1, "docs")))
+        self.assertEqual(self.git(self.r1, "rev-parse", "main"), self.remote_head(self.r1))
+
+    def test_clone_with_unpushed_commits_is_left_alone(self):
+        write(os.path.join(self.r1, "local.txt"), "mine\n")
+        self.git(self.r1, "add", "-A")
+        self.git(self.r1, "commit", "-q", "-m", "local")
+        mine = self.git(self.r1, "rev-parse", "HEAD")
+        code, out, err = self.sync("--only", self.r1)
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.git(self.r1, "rev-parse", "HEAD"), mine)
+
+    def test_default_branch_is_read_from_origin(self):
+        self.git(self.r1, "push", "-q", "origin", "HEAD:trunk")
+        self.git(self.r1 + ".git", "symbolic-ref", "HEAD", "refs/heads/trunk")
+        code, out, err = self.sync("--only", self.r1)
+        self.assertEqual(code, 0, out + err)
+        done = subprocess.run(["git", "-C", self.r1 + ".git", "show", "trunk:docs/shared/a.md"],
+                              capture_output=True, text=True, env=self.env, check=False)
+        self.assertEqual(done.stdout, A)
+        self.assertIsNone(self.remote(self.r1, "docs/shared/a.md"))
+
+    def test_unreachable_repo_is_skipped_and_the_rest_land(self):
+        self.git(self.r2, "remote", "set-url", "origin", os.path.join(self.base, "gone.git"))
+        code, out, _ = self.sync("--all")
+        self.assertEqual(code, 1)
+        self.assertIn(f"skipped\t{self.r2}\torigin does not answer", out)
+        self.assertEqual(self.remote(self.r1, "docs/shared/a.md"), A)
+        self.assertEqual(self.remote(self.r3, "docs/shared/a.md"), A)
+
+    def test_pull_request_landing_needs_a_github_origin(self):
+        code, out, _ = self.run_tool("hub", "sync", "--only", self.r1)
+        self.assertEqual(code, 1)
+        self.assertIn(f"skipped\t{self.r1}\tpr landing needs a GitHub origin", out)
+        self.assertEqual(self.git(self.r1 + ".git", "branch", "--list", "docstemplate/*"), "")
+
+    def test_ignored_shared_path_stays_out_of_the_commit(self):
+        write(os.path.join(self.r1, ".gitignore"), "docs/product/\n")
+        self.push(self.r1, "ignore")
+        code, out, err = self.sync("--only", self.r1)
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.remote(self.r1, "docs/shared/a.md"), A)
+        self.assertIsNone(self.remote(self.r1, "docs/product/.gitkeep"))
+
+    def test_symlink_into_another_repo_becomes_real_files(self):
+        os.makedirs(os.path.join(self.r1, "docs"))
+        os.symlink(os.path.join(self.r2, "docs", "shared"), os.path.join(self.r1, "docs", "shared"))
+        self.push(self.r1, "link")
+        code, out, err = self.sync("--only", self.r1)
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.remote(self.r1, "docs/shared/a.md"), A)
+
+
+class Watch(HubCase):
+    def tick(self, *flags):
+        return self.run_tool("watch", "run", "--land", "push", *flags)
+
+    def state(self):
+        return dict(line.split("\t") for line in read(os.path.join(self.home, "watch.tsv")).splitlines())
+
+    def rewind(self, seconds):
+        state = self.state()
+        state["ran"] = str(int(state["ran"]) - seconds)
+        write(os.path.join(self.home, "watch.tsv"),
+              "".join(f"{key}\t{value}\n" for key, value in state.items()))
+
+    def test_first_tick_brings_every_repo_up_and_the_next_is_silent(self):
+        code, out, err = self.tick()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("\tthe template changed\n", out)
+        for repo in (self.r1, self.r2, self.r3):
+            self.assertEqual(self.remote(repo, "docs/shared/a.md"), A)
+        self.assertEqual(self.tick(), (0, "", ""))
+
+    def test_template_change_reaches_every_repo_on_the_next_tick(self):
+        self.tick()
+        changed = A.replace("two", "TWO")
+        self.git(self.hub, "pull", "-q", "origin", "main")
+        self.land_master("shared/a.md", changed)
+        code, out, err = self.tick()
+        self.assertEqual(code, 0, out + err)
+        for repo in (self.r1, self.r2, self.r3):
+            self.assertEqual(self.remote(repo, "docs/shared/a.md"), changed)
+        self.assertEqual(self.tick(), (0, "", ""))
+
+    def test_commit_outside_the_template_starts_no_run(self):
+        self.tick()
+        heads = [self.remote_head(r) for r in (self.r1, self.r2, self.r3)]
+        self.git(self.hub, "pull", "-q", "origin", "main")
+        write(os.path.join(self.hub, "other.txt"), "x\n")
+        self.push(self.hub, "unrelated")
+        self.assertEqual(self.tick(), (0, "", ""))
+        self.assertEqual(heads, [self.remote_head(r) for r in (self.r1, self.r2, self.r3)])
+
+    def test_repo_edit_is_collected_once_the_collect_interval_passes(self):
+        self.tick()
+        edited = A.replace("two", "TWO")
+        self.git(self.r1, "pull", "-q", "origin", "main")
+        self.edit(self.r1, "shared/a.md", edited)
+        self.assertEqual(self.tick(), (0, "", ""))
+        self.rewind(3600)
+        code, out, err = self.tick()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("\tcollecting edits from the repos\n", out)
+        self.assertEqual(self.remote(self.hub, "docstemplate/docs/shared/a.md"), edited)
+        self.assertEqual(self.remote(self.r2, "docs/shared/a.md"), edited)
+        self.assertEqual(self.tick(), (0, "", ""))
+
+    def test_run_that_left_something_open_is_retried_after_the_retry_interval(self):
+        there = self.git(self.r2, "remote", "get-url", "origin")
+        self.git(self.r2, "remote", "set-url", "origin", os.path.join(self.base, "gone.git"))
+        self.assertEqual(self.tick()[0], 1)
+        self.assertEqual(self.state()["open"], "1")
+        self.git(self.r2, "remote", "set-url", "origin", there)
+        self.assertEqual(self.tick(), (0, "", ""))
+        self.rewind(3600)
+        code, out, err = self.tick()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("\tthe last run left something open\n", out)
+        self.assertEqual(self.remote(self.r2, "docs/shared/a.md"), A)
+        self.assertEqual(self.state()["open"], "0")
+
+    def test_tick_and_hub_sync_stand_aside_while_a_run_holds_the_lock(self):
+        import fcntl
+        os.makedirs(self.home, exist_ok=True)
+        with open(os.path.join(self.home, "hub.lock"), "w", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertEqual(self.tick(), (0, "", ""))
+            code, out, _ = self.sync("--all")
+            self.assertEqual((code, out), (1, "busy\tmaster\tanother hub run holds the lock\n"))
+        self.assertIsNone(self.remote(self.r1, "docs/shared/a.md"))
+
+    def test_install_refuses_an_interval_under_a_minute(self):
+        self.assertEqual(self.run_tool("watch", "install", "--every", "30")[0],
+                         2 if sys.platform == "darwin" else 1)
+        self.assertEqual(self.run_tool("watch", "install", "--every", "soon")[0],
+                         2 if sys.platform == "darwin" else 1)
+
 
 class Arguments(Case):
     def test_flags_parse_in_every_position(self):
@@ -552,7 +710,8 @@ class Arguments(Case):
     def test_usage_errors_exit_2(self):
         for args in (["repo", "pull"], ["repo", "bogus", self.base], ["--nope"], [],
                      ["repo", "status", os.path.join(self.base, "absent")],
-                     ["hub", "sync", "--land", "ftp"], ["hub", "sync", "extra"]):
+                     ["hub", "sync", "--land", "ftp"], ["hub", "sync", "extra"],
+                     ["watch", "bogus"], ["watch", "run", "extra"]):
             code, _, _ = self.run_tool(*args)
             self.assertEqual(code, 2, args)
 
