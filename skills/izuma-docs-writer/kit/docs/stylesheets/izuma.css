@@ -1,0 +1,109 @@
+/* Izuma Networks brand for a documentation site.
+ *
+ * Palette: the cobalt, link blue and orange of izumanetworks.com and the
+ * Izuma logo. Font: Poppins, served from assets/brand/fonts (OFL-1.1, see
+ * assets/brand/fonts/OFL.txt). Every URL here is relative, so the site
+ * serves the same under any path prefix.
+ */
+
+@font-face { font-family: "Poppins"; font-style: normal; font-weight: 400; font-display: swap; src: url("../assets/brand/fonts/poppins-400-latin.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Poppins"; font-style: normal; font-weight: 400; font-display: swap; src: url("../assets/brand/fonts/poppins-400-latin-ext.woff2") format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "Poppins"; font-style: normal; font-weight: 500; font-display: swap; src: url("../assets/brand/fonts/poppins-500-latin.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Poppins"; font-style: normal; font-weight: 500; font-display: swap; src: url("../assets/brand/fonts/poppins-500-latin-ext.woff2") format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "Poppins"; font-style: normal; font-weight: 600; font-display: swap; src: url("../assets/brand/fonts/poppins-600-latin.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Poppins"; font-style: normal; font-weight: 600; font-display: swap; src: url("../assets/brand/fonts/poppins-600-latin-ext.woff2") format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "Poppins"; font-style: normal; font-weight: 700; font-display: swap; src: url("../assets/brand/fonts/poppins-700-latin.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Poppins"; font-style: normal; font-weight: 700; font-display: swap; src: url("../assets/brand/fonts/poppins-700-latin-ext.woff2") format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+
+/* Brand tokens. */
+:root {
+  --izuma-cobalt: #205388;
+  --izuma-blue: #3684f5;
+  --izuma-link: #245ab1;
+  --izuma-orange: #ff9c2b;
+  --izuma-cobalt-deep: #163b63;
+  --izuma-link-dark: #7eb1fa;
+  --md-text-font: "Poppins";
+}
+
+/* Light scheme. */
+[data-md-color-scheme="default"] {
+  --izuma-header-bg: var(--izuma-cobalt);
+  --izuma-header-fg: #ffffff;
+  --izuma-link-fg: var(--izuma-link);
+  --izuma-link-hover-fg: var(--izuma-cobalt);
+  --md-primary-fg-color: var(--izuma-header-bg);
+  --md-primary-fg-color--light: var(--izuma-blue);
+  --md-primary-fg-color--dark: var(--izuma-cobalt-deep);
+  --md-primary-bg-color: var(--izuma-header-fg);
+  --md-primary-bg-color--light: rgba(255, 255, 255, 0.7);
+  --md-accent-fg-color: var(--izuma-link-hover-fg);
+  --md-accent-fg-color--transparent: rgba(32, 83, 136, 0.1);
+  --md-accent-bg-color: #ffffff;
+  --md-typeset-a-color: var(--izuma-link-fg);
+}
+
+/* Dark scheme. */
+[data-md-color-scheme="slate"] {
+  --izuma-header-bg: var(--izuma-cobalt-deep);
+  --izuma-header-fg: #ffffff;
+  --izuma-link-fg: var(--izuma-link-dark);
+  --izuma-link-hover-fg: var(--izuma-orange);
+  --md-primary-fg-color: var(--izuma-header-bg);
+  --md-primary-fg-color--light: var(--izuma-cobalt);
+  --md-primary-fg-color--dark: #0f2a47;
+  --md-primary-bg-color: var(--izuma-header-fg);
+  --md-primary-bg-color--light: rgba(255, 255, 255, 0.7);
+  --md-accent-fg-color: var(--izuma-link-hover-fg);
+  --md-accent-fg-color--transparent: rgba(255, 156, 43, 0.1);
+  --md-accent-bg-color: #1e2129;
+  --md-typeset-a-color: var(--izuma-link-fg);
+  --md-default-bg-color: #1e2129;
+}
+
+/* Header: cobalt bar, white logo, orange rule as on izumanetworks.com. */
+.md-header {
+  background-color: var(--izuma-header-bg);
+  color: var(--izuma-header-fg);
+  border-bottom: 3px solid var(--izuma-orange);
+}
+.md-header__button.md-logo img,
+.md-header__button.md-logo svg {
+  height: 1.6rem;
+  width: auto;
+}
+/* Keep the logo in the header at every width; the theme hides it on small screens. */
+@media screen and (max-width: 76.2344em) {
+  .md-header__button.md-logo {
+    display: inline-block;
+  }
+  .md-header__button.md-logo img {
+    height: 1.2rem;
+  }
+}
+.md-tabs {
+  background-color: var(--izuma-header-bg);
+}
+
+/* Headings in the brand weight. */
+.md-typeset h1,
+.md-typeset h2,
+.md-typeset h3 {
+  font-family: "Poppins", sans-serif;
+  font-weight: 600;
+}
+.md-typeset h1 {
+  color: var(--izuma-link-fg);
+}
+
+/* Brand blue marks the step numbers of a how-to guide. */
+.md-typeset ol > li::marker {
+  color: var(--izuma-link-fg);
+  font-weight: 600;
+}
+
+/* Footer in cobalt, as on izumanetworks.com. */
+.md-footer,
+.md-footer-meta {
+  background-color: var(--izuma-cobalt-deep);
+}

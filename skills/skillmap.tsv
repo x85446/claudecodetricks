@@ -123,6 +123,7 @@ iterate-planner	userglobal	self	iterate
 iterate-release	userglobal	self	iterate
 iterate-triage	userglobal	self	iterate
 izmachine	userglobal	~/workspace/izuma/izmachine/skills/izmachine	-
+izuma-docs-writer	userglobal	self	-
 list	-	~/workspace/gravhl/GROUPS/backend/gravhl-code-factory/global/skills/operator/list	-
 list-dead-letter	-	~/workspace/gravhl/GROUPS/backend/gravhl-code-factory/global/skills/operator/list-dead-letter	-
 mailbox	userglobal	self	-

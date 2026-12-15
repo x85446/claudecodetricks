@@ -1,0 +1,67 @@
+# Izuma documentation site: Material for MkDocs with the Izuma brand.
+# `make docs` builds it in strict mode; `make docs-run` previews it.
+site_name: __SITE_NAME__
+site_description: __SITE_DESCRIPTION__
+docs_dir: docs
+use_directory_urls: true
+copyright: Copyright &copy; Izuma Networks
+theme:
+  name: material
+  font: false
+  logo: assets/brand/izuma-logo-mono-white.svg
+  favicon: assets/brand/favicon-32.png
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.highlight
+    - search.suggest
+    - content.code.copy
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+# Internal trees of the docs layout. They hold requirements, product
+# management documents, test records and tutorials, never reader pages.
+exclude_docs: |
+  /engineering/
+  /pm/
+  /tests/
+  /tutorials/
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn
+nav:
+  - Get started:
+      - Overview: index.md
+extra_css:
+  - stylesheets/izuma.css
+plugins:
+  - search
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - def_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+extra:
+  generator: false
