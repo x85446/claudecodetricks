@@ -1,0 +1,377 @@
+#!/usr/bin/env python3
+"""izuma-docs: install the Izuma documentation kit into a repo and report departures.
+
+Usage:
+  izuma-docs kit status  [<repo>]   one line per departure from the standard
+  izuma-docs kit install [<repo>]   copy the kit in; write starters when absent
+  izuma-docs kit files   [<repo>]   every kit file with its owner
+
+Flags, in any position:
+  --docs <dir>           docs source directory in the repo (default: docs)
+  --scripts <dir>        where the site check lives in the repo (default: scripts)
+  --config <file>        MkDocs config in the repo (default: mkdocs.yml)
+  --requirements <file>  pip requirements of the docs build (default: the first
+                         of mk/docs-requirements.txt, docs-requirements.txt and
+                         requirements.txt that pins mkdocs, else docs-requirements.txt)
+  --dry-run              install: print what would change, write nothing
+  -h, --help             this text
+
+<repo> defaults to the current directory.
+
+A kit file has one of two owners. A `kit` file is the same in every repo:
+`install` overwrites it and `status` reports a copy that differs. A `repo` file
+is a starter: `install` writes it only when it is absent, and the repo edits it.
+
+Output is one tab-separated fact per line and nothing on success.
+  status:  missing <path> | differs <path> | config <file> <what>
+           | requirements <file> <what> | make <target> <what>
+           | standard <file> <what>
+  install: copied <path> | updated <path> | wrote <path>
+Exit 0: nothing to report (status) or done (install). Exit 1: status found a
+departure. Exit 2: usage error.
+"""
+import filecmp
+import os
+import re
+import shutil
+import sys
+
+KIT = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "kit")
+BRAND_CSS = "stylesheets/izuma.css"
+LOGO = "assets/brand/izuma-logo-mono-white.svg"
+FAVICON = "assets/brand/favicon-32.png"
+FEATURES = ("navigation.sections", "navigation.top", "navigation.footer",
+            "search.highlight", "search.suggest", "content.code.copy")
+EXTENSIONS = ("admonition", "attr_list", "md_in_html", "def_list", "tables", "toc",
+              "pymdownx.highlight", "pymdownx.superfences", "pymdownx.tabbed")
+VALIDATION = ("omitted_files", "absolute_links", "unrecognized_links", "anchors")
+INTERNAL = ("engineering", "pm", "tests", "tutorials")
+# The requirement files of the docs template, with the IDs each must hold.
+STANDARD_DIR = "engineering/requirements/generic/documentation"
+STANDARD = {
+    "rendering.md": ("engine-001", "strict-001", "location-001", "assets-001", "theme-001",
+                     "brand-001", "html-001", "pdf-001", "man-001", "preview-001"),
+    "structure.md": ("published-001", "navigation-001", "home-001"),
+    "writing.md": ("behavior-001", "style-001"),
+    "procedures.md": ("actions-001", "template-001", "commands-001"),
+}
+MAKE_TARGETS = ("docs", "docs-check", "docs-serve", "docs-run", "docs-site-check")
+REQUIREMENT_CANDIDATES = ("mk/docs-requirements.txt", "docs-requirements.txt", "requirements.txt")
+VALUE_FLAGS = ("--docs", "--scripts", "--config", "--requirements")
+
+
+def fail(message):
+    print(f"izuma-docs: {message}", file=sys.stderr)
+    sys.exit(2)
+
+
+def read(path):
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        return fh.read()
+
+
+def kit_pins():
+    pins = {}
+    for line in read(os.path.join(KIT, "docs-requirements.txt")).splitlines():
+        if "==" in line:
+            name, version = line.strip().split("==", 1)
+            pins[name.lower()] = version
+    return pins
+
+
+def kit_owned(opts):
+    """(kit path, repo-relative path) for every file the kit owns."""
+    pairs = []
+    top = os.path.join(KIT, "docs")
+    for root, _, files in os.walk(top):
+        for name in sorted(files):
+            src = os.path.join(root, name)
+            pairs.append((src, os.path.join(opts["docs"], os.path.relpath(src, top))))
+    pairs.append((os.path.join(KIT, "scripts", "docs-site-check.py"),
+                  os.path.join(opts["scripts"], "docs-site-check.py")))
+    return sorted(pairs, key=lambda pair: pair[1])
+
+
+def requirements_file(repo, opts):
+    if opts["requirements"]:
+        return opts["requirements"]
+    for candidate in REQUIREMENT_CANDIDATES:
+        path = os.path.join(repo, candidate)
+        if os.path.isfile(path) and re.search(r"^mkdocs\b", read(path), re.M | re.I):
+            return candidate
+    return "docs-requirements.txt"
+
+
+def flatten(text):
+    """Flatten the YAML subset of a MkDocs config into (path, value) pairs.
+
+    `theme.name` -> `material`; a list item appears under `<path>[]`; a mapping
+    key that opens a list item appears under `<path>[].<key>`; each line of a
+    block scalar appears under the key that opens it.
+    """
+    pairs, stack, block = [], [], None  # stack: (indent, path)
+    for raw in text.splitlines():
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        line = raw.strip()
+        if block is not None:
+            if indent > block[0]:
+                pairs.append((block[1], line))
+                continue
+            block = None
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        parent = stack[-1][1] if stack else ""
+        if line.startswith("- "):
+            item = line[2:].strip()
+            path = f"{parent}[]"
+            m = re.match(r"^([\w.\-/]+):(?:\s+(.*))?$", item)
+            if m and not item.startswith(("'", '"')):
+                key = f"{path}.{m.group(1)}"
+                pairs.append((path, m.group(1)))
+                stack.append((indent, path))
+                if m.group(2):
+                    pairs.append((key, m.group(2).strip().strip("'\"")))
+                else:
+                    stack.append((indent + 2, key))
+            else:
+                pairs.append((path, item.strip("'\"")))
+            continue
+        m = re.match(r"^([\w.\-/]+):(?:\s+(.*))?$", line)
+        if not m:
+            continue
+        path = f"{parent}.{m.group(1)}" if parent else m.group(1)
+        value = (m.group(2) or "").strip()
+        if value in ("|", "|-", "|+", ">", ">-", ">+"):
+            block = (indent, path)
+        elif value.startswith("[") and value.endswith("]"):
+            for item in value[1:-1].split(","):
+                if item.strip():
+                    pairs.append((f"{path}[]", item.strip().strip("'\"")))
+        elif value:
+            pairs.append((path, re.sub(r"\s+#.*$", "", value).strip("'\"")))
+        else:
+            stack.append((indent, path))
+    return pairs
+
+
+def check_config(repo, opts):
+    rel = opts["config"]
+    path = os.path.join(repo, rel)
+    if not os.path.isfile(path):
+        return [("missing", rel)]
+    pairs = flatten(read(path))
+    one = dict(pairs)
+    many = {}
+    for key, value in pairs:
+        many.setdefault(key, []).append(value)
+    out = []
+
+    def want(key, expected, label=None):
+        got = one.get(key)
+        if got != expected:
+            out.append(("config", rel, f"{label or key} is {got or 'unset'}, want {expected}"))
+
+    want("theme.name", "material")
+    want("extra.generator", "false")
+    if "Izuma Networks" not in one.get("copyright", ""):
+        out.append(("config", rel, "copyright does not name Izuma Networks"))
+    want("theme.font", "false")
+    want("theme.logo", LOGO)
+    want("theme.favicon", FAVICON)
+    for feature in FEATURES:
+        if feature not in many.get("theme.features[]", []):
+            out.append(("config", rel, f"theme.features lacks {feature}"))
+    schemes = many.get("theme.palette[].scheme", [])
+    for scheme in ("default", "slate"):
+        if scheme not in schemes:
+            out.append(("config", rel, f"theme.palette lacks the {scheme} scheme"))
+    for key in ("primary", "accent"):
+        values = many.get(f"theme.palette[].{key}", [])
+        if len(values) < 2 or any(v != "custom" for v in values):
+            out.append(("config", rel, f"theme.palette {key} is not custom in both schemes"))
+    if BRAND_CSS not in many.get("extra_css[]", []):
+        out.append(("config", rel, f"extra_css lacks {BRAND_CSS}"))
+    # MkDocs enables search when the config names no plugin at all.
+    if "plugins[]" in many and "search" not in many["plugins[]"]:
+        out.append(("config", rel, "plugins lacks search"))
+    extensions = many.get("markdown_extensions[]", [])
+    for extension in EXTENSIONS:
+        if extension not in extensions:
+            out.append(("config", rel, f"markdown_extensions lacks {extension}"))
+    for key in VALIDATION:
+        if one.get(f"validation.{key}") != "warn" and one.get(f"validation.links.{key}") != "warn":
+            out.append(("config", rel, f"validation.{key} is not warn"))
+    # An internal tree needs an exclude only when the site is built from the
+    # docs directory itself and the tree exists there.
+    docs_dir = one.get("docs_dir", "docs")
+    if os.path.normpath(docs_dir) == os.path.normpath(opts["docs"]):
+        excluded = [line.strip().strip("/") for line in many.get("exclude_docs", [])]
+        for name in INTERNAL:
+            if os.path.isdir(os.path.join(repo, opts["docs"], name)) and name not in excluded:
+                out.append(("config", rel, f"exclude_docs lacks /{name}/"))
+    return out
+
+
+def check_requirements(repo, opts):
+    rel = requirements_file(repo, opts)
+    path = os.path.join(repo, rel)
+    if not os.path.isfile(path):
+        return [("missing", rel)]
+    text = read(path)
+    out = []
+    for name, version in kit_pins().items():
+        m = re.search(r"^" + re.escape(name) + r"\s*==\s*(\S+)", text, re.M | re.I)
+        if not m:
+            out.append(("requirements", rel, f"does not pin {name}; the kit pins {name}=={version}"))
+        elif m.group(1) != version:
+            out.append(("requirements", rel, f"pins {name}=={m.group(1)}; the kit pins {name}=={version}"))
+    return out
+
+
+def make_targets(repo):
+    files = [os.path.join(repo, "Makefile")]
+    mk = os.path.join(repo, "mk")
+    if os.path.isdir(mk):
+        files += [os.path.join(mk, name) for name in sorted(os.listdir(mk)) if name.endswith(".mk")]
+    targets = set()
+    for path in files:
+        if os.path.isfile(path):
+            for m in re.finditer(r"^([A-Za-z0-9_.\-]+(?:[ \t]+[A-Za-z0-9_.\-]+)*)[ \t]*:(?!=)", read(path), re.M):
+                targets.update(m.group(1).split())
+    return targets
+
+
+def make_text(repo):
+    files = [os.path.join(repo, "Makefile"), os.path.join(repo, "makehelp.sh")]
+    mk = os.path.join(repo, "mk")
+    if os.path.isdir(mk):
+        files += [os.path.join(mk, name) for name in sorted(os.listdir(mk))]
+    return "\n".join(read(path) for path in files if os.path.isfile(path))
+
+
+def check_standard(repo, opts):
+    """The repo carries the documentation requirements the kit implements."""
+    out = []
+    for name, ids in STANDARD.items():
+        rel = os.path.join(opts["docs"], STANDARD_DIR, name)
+        path = os.path.join(repo, rel)
+        if not os.path.isfile(path):
+            out.append(("standard", rel, "missing: the repo's docs template is absent or behind"))
+            continue
+        text = read(path)
+        stem = name[:-3]
+        lacking = [f"documentation-{stem}-{i}" for i in ids if f"documentation-{stem}-{i}" not in text]
+        if lacking:
+            out.append(("standard", rel, f"lacks {', '.join(lacking)}: the repo's docs template is behind"))
+    return out
+
+
+def status(repo, opts):
+    out = []
+    for src, rel in kit_owned(opts):
+        dest = os.path.join(repo, rel)
+        if not os.path.isfile(dest):
+            out.append(("missing", rel))
+        elif not filecmp.cmp(src, dest, shallow=False):
+            out.append(("differs", rel))
+    out += check_config(repo, opts)
+    out += check_requirements(repo, opts)
+    targets = make_targets(repo)
+    for target in MAKE_TARGETS:
+        if target not in targets:
+            out.append(("make", target, "no such target"))
+    if "docs-site-check" in targets and "docs-site-check.py" not in make_text(repo):
+        out.append(("make", "docs-site-check", "does not run docs-site-check.py"))
+    out += check_standard(repo, opts)
+    return out
+
+
+def install(repo, opts):
+    out = []
+    for src, rel in kit_owned(opts):
+        dest = os.path.join(repo, rel)
+        if os.path.isfile(dest) and filecmp.cmp(src, dest, shallow=False):
+            continue
+        out.append(("updated" if os.path.isfile(dest) else "copied", rel))
+        if not opts["dry_run"]:
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            shutil.copyfile(src, dest)
+            if rel.endswith(".py"):
+                os.chmod(dest, 0o755)
+    config = os.path.join(repo, opts["config"])
+    if not os.path.isfile(config):
+        out.append(("wrote", opts["config"]))
+        if not opts["dry_run"]:
+            name = os.path.basename(os.path.abspath(repo))
+            text = read(os.path.join(KIT, "mkdocs.yml"))
+            text = text.replace("__SITE_NAME__", name)
+            text = text.replace("__SITE_DESCRIPTION__", f"Documentation for {name}.")
+            os.makedirs(os.path.dirname(config) or ".", exist_ok=True)
+            with open(config, "w", encoding="utf-8") as fh:
+                fh.write(text)
+    rel = requirements_file(repo, opts)
+    requirements = os.path.join(repo, rel)
+    if not os.path.isfile(requirements):
+        out.append(("wrote", rel))
+        if not opts["dry_run"]:
+            os.makedirs(os.path.dirname(requirements) or ".", exist_ok=True)
+            shutil.copyfile(os.path.join(KIT, "docs-requirements.txt"), requirements)
+    return out
+
+
+def files(repo, opts):
+    out = [("kit", rel) for _, rel in kit_owned(opts)]
+    out.append(("repo", opts["config"]))
+    out.append(("repo", requirements_file(repo, opts)))
+    return out
+
+
+def parse(argv):
+    opts = {"docs": "docs", "scripts": "scripts", "config": "mkdocs.yml", "requirements": None, "dry_run": False}
+    words, args = [], list(argv)
+    while args:
+        arg = args.pop(0)
+        if arg in ("-h", "--help"):
+            print(__doc__.strip())
+            sys.exit(0)
+        if arg == "--dry-run":
+            opts["dry_run"] = True
+        elif arg in VALUE_FLAGS:
+            if not args:
+                fail(f"{arg} needs a value. Example: izuma-docs kit status {arg} <path>")
+            opts[arg[2:]] = args.pop(0)
+        elif arg.startswith("--") and "=" in arg and arg.split("=", 1)[0] in VALUE_FLAGS:
+            key, value = arg.split("=", 1)
+            opts[key[2:]] = value
+        elif arg.startswith("-"):
+            fail(f"unknown flag {arg}. Run: izuma-docs --help")
+        else:
+            words.append(arg)
+    return words, opts
+
+
+def main(argv):
+    words, opts = parse(argv)
+    if not words:
+        print(__doc__.strip())
+        return 2
+    if words[0] != "kit":
+        fail(f"unknown noun {words[0]}; the noun is kit. Run: izuma-docs --help")
+    if len(words) < 2 or words[1] not in ("status", "install", "files"):
+        fail("kit needs a verb: status, install or files. Example: izuma-docs kit status .")
+    verb, operands = words[1], words[2:]
+    if len(operands) > 1:
+        fail(f"kit {verb} takes one repo, got {len(operands)}")
+    repo = operands[0] if operands else "."
+    if not os.path.isdir(repo):
+        fail(f"{repo} is not a directory")
+    lines = {"status": status, "install": install, "files": files}[verb](repo, opts)
+    for line in lines:
+        print("\t".join(line))
+    return 1 if verb == "status" and lines else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
