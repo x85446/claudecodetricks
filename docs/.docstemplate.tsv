@@ -1,0 +1,20 @@
+# Written by docstemplate. Each line names a shared file and the git blob
+# hash of the master version it last synced to.
+engineering/requirements/.rules.md	e4b3b63bfd3093b074023632523d5fd1b0cd6aae
+engineering/requirements/generic/cli/command.md	586f0339750ec83f655eeec21a946fbd57cebdaa
+engineering/requirements/generic/cli/completion.md	b5a23d602c195f53c939f1e5d8ab7d4abfc9a90b
+engineering/requirements/generic/cli/help.md	7042d11ced181c64170607edeb13f8390c919039
+engineering/requirements/generic/cli/man.md	cc763184da95a75dab023f13c5935cd3d1df3a15
+engineering/requirements/generic/cli/output.md	decfa42b29f4c5b6cfe79386b63529f508a6bb6b
+engineering/requirements/generic/configuration.md	2fef7d1baeb0383486a76c74fc0d40f4e94cc770
+engineering/requirements/generic/distribution.md	7d8534dc209b4fe6dd58f43ca976fd339a073122
+engineering/requirements/generic/documentation/procedures.md	bb28fdef97aab8d2c0510aa12ea0754672633f02
+engineering/requirements/generic/documentation/rendering.md	343488a3b5c14d6efd7a079f1386c956ab1d61aa
+engineering/requirements/generic/documentation/structure.md	fdc8201758e0c83017a329ca2bffc0d5b72ba8ed
+engineering/requirements/generic/documentation/writing.md	dc200c00ff36d3f21522a0ee5651ebe3fe2b05dd
+engineering/requirements/generic/integrations.md	db384beeeb4549c7d217c48d3b5bcb9c5e65ae14
+engineering/requirements/generic/language.md	778351f8c2909949651359cb3990b3ae3271a962
+engineering/requirements/generic/paths.md	941377ea7c10e335e5733284afdbb819ac1d928f
+engineering/requirements/generic/testing/testing.md	3b0d2e9c8877e946510a0dad5109c760db27b1cb
+engineering/requirements/generic/testing/unittest.md	0741879c8faaa0869ba2d41436e90e7323643afa
+pm/features/.rules.md	bc877d9b27201e0767cf9ef5675424272d0ad037
