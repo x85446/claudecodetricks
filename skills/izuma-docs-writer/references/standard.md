@@ -24,7 +24,7 @@ definitions and acceptance criteria.
 
 | Requirement | The kit meets it with | Proven by |
 | --- | --- | --- |
-| `documentation-structure-published-001` Reader documentation only | `exclude_docs` names `/engineering/`, `/pm/`, `/tests/` and `/tutorials/`. | `docs-site-check.py`, check `published`, for the HTML site; the search index is built from the same pages. The repo's generator answers for the PDF and the manual pages. |
+| `documentation-structure-published-001` Reader documentation only | `exclude_docs` names `/engineering/`, `/pm/`, `/ops/`, `/tests/` and `/tutorials/`. | `docs-site-check.py`, check `published`, for the HTML site; the search index is built from the same pages. The repo's generator answers for the PDF and the manual pages. |
 | `documentation-structure-navigation-001` Navigation by reader goal | The `nav` of `mkdocs.yml`, grouped by goal; `kit/templates/howto-index.md`. | The strict build fails on a page outside `nav`; the groups are read in `check` mode. |
 | `documentation-structure-home-001` Home page | `kit/templates/index.md` | Read in `check` mode. |
 

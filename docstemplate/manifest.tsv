@@ -8,5 +8,7 @@ engineering/requirements/generic/	sync
 engineering/requirements/.rules.md	sync
 engineering/requirements/generic-choices.md	copy
 engineering/requirements/product/	dir
+ops/requirements/generic/	sync
+ops/requirements/.rules.md	sync
 pm/features/.rules.md	sync
 tests/	dir

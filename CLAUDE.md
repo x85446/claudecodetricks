@@ -248,8 +248,9 @@ the tool that keeps each repo's copy merged with it.
 row per path, relative to `<repo>/docs`, with a mode.
 
 - `sync`: real files in every repo, merged both ways with the master.
-  `engineering/requirements/generic/` is the case: the requirements that hold
-  across all products. A session edits them in whichever repo it works in.
+  `engineering/requirements/generic/` and `ops/requirements/generic/` are the
+  case: the requirements that hold across all products and across all deployed
+  environments. A session edits them in whichever repo it works in.
 - `copy`: copied once when absent, then owned by the repo and never
   overwritten.
 - `dir`: a directory the repo fills, such as
@@ -288,7 +289,7 @@ template's `docs/` or `manifest.tsv` changed, 15 minutes after a run that left
 something open, and every 15 minutes to collect edits made in the repos.
 `pr` landing needs a GitHub origin. A repo whose merge to the default branch
 deploys, or whose `docs/` is the source of a published site with no exclusion
-for `engineering/`, `pm/` and `tests/`, is registered only once that is
+for `engineering/`, `pm/`, `ops/` and `tests/`, is registered only once that is
 settled.
 
 The registry of repos and the conflict queue live in `~/.claude/docstemplate/`,
