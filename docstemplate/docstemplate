@@ -17,14 +17,17 @@ no colour. Exit 0 means nothing is open, 1 means a problem was printed, 2 is
 usage.
 """
 
+import concurrent.futures
 import hashlib
 import io
 import os
+import posixpath
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 
 USAGE = """\
 usage: docstemplate <noun> <verb> [operands] [--flags anywhere]
@@ -38,11 +41,17 @@ usage: docstemplate <noun> <verb> [operands] [--flags anywhere]
                             bring the repos that changed up to it
   hub conflicts             print the conflicts the last hub sync left open
   hub resolve <repo> <path> let the master's version replace a conflicting copy
+  watch run                 one tick: run the hub job when the template changed
+                            or a run is due
+  watch install             schedule `watch run` with launchd
+  watch uninstall           remove the schedule
+  watch status              print the schedule and the last run
 
 flags:
   --all              hub sync: also bring idle repos up to the master
   --only <repo>      hub sync: limit the run to this repo (repeatable)
   --land <how>       hub sync: pr (default), push or branch
+  --every <seconds>  watch install: seconds between ticks (default: 60)
   --dry-run          print the actions, change nothing
   --docs <dir>       docs directory inside a repo (default: docs)
   --ref <ref>        master version to read: a git ref, or worktree
@@ -79,9 +88,9 @@ class Fail(Exception):
 def parse(argv):
     """Flags parse in every position; `--` ends flag parsing."""
     opts = {"docs": "docs", "template": None, "ref": None, "home": None, "land": "pr",
-            "only": [], "all": False, "dry_run": False, "verbose": False, "help": False}
+            "every": "60", "only": [], "all": False, "dry_run": False, "verbose": False, "help": False}
     takes_value = {"--docs": "docs", "--template": "template", "--ref": "ref",
-                   "--home": "home", "--land": "land", "--only": "only"}
+                   "--home": "home", "--land": "land", "--only": "only", "--every": "every"}
     switches = {"--all": "all", "--dry-run": "dry_run", "--verbose": "verbose",
                 "-v": "verbose", "--help": "help", "-h": "help"}
     words, i = [], 0
@@ -384,8 +393,8 @@ def remove_file(path, stop):
 
 
 def template_link(path, rel):
-    """True when `path` is a symlink that points at this layout path in a template."""
-    return os.readlink(path).replace(os.sep, "/").rstrip("/").endswith("docstemplate/docs/" + rel)
+    """True when `path` is a symlink to this layout path in a template or in another repo's docs."""
+    return os.readlink(path).replace(os.sep, "/").rstrip("/").endswith("docs/" + rel)
 
 
 def decide(item, tops):
@@ -721,69 +730,169 @@ def cmd_resolve(repo, rel, opts):
 # ── the hub ──────────────────────────────────────────────────────────────────
 
 
+def github_slug(url):
+    """`owner/name` for a GitHub origin, or an empty string."""
+    for lead in ("git@github.com:", "ssh://git@github.com/", "https://github.com/"):
+        if url.startswith(lead):
+            slug = url[len(lead):].rstrip("/")
+            return slug[:-len(".git")] if slug.endswith(".git") else slug
+    return ""
+
+
 class Tree:
-    """A temporary checkout of a repo's default branch, apart from its working tree."""
+    """A repo's default branch as origin holds it, read and committed without a checkout.
+
+    The paths the tool needs are written to a temporary directory through a
+    private index. The repo's working tree, its index and its hooks play no part."""
 
     def __init__(self, top):
-        self.top, self.dir, self.holder, self.branch = top, None, None, ""
+        self.top, self.holder, self.dir, self.gitdir = top, None, None, ""
+        self.branch, self.tip, self.head, self.tree, self.heads = "", "", "", "", set()
 
-    def open(self):
-        git(self.top, "fetch", "--quiet", "--prune", "origin")
-        self.branch = default_branch(self.top)
-        if not self.branch:
+    def probe(self, *branches):
+        """Ask origin once: its default branch, that branch's tip, and which of `branches` it holds."""
+        done = git(self.top, "ls-remote", "--symref", "origin", "HEAD",
+                   *[f"refs/heads/{name}" for name in branches], check=False)
+        if done.returncode:
+            raise Fail("origin does not answer")
+        self.branch, self.tip, self.heads = "", "", set()
+        for line in done.stdout.decode("utf-8", "replace").splitlines():
+            left, _, name = line.partition("\t")
+            if name == "HEAD" and left.startswith("ref: refs/heads/"):
+                self.branch = left[len("ref: refs/heads/"):]
+            elif name == "HEAD":
+                self.tip = left
+            elif name.startswith("refs/heads/"):
+                self.heads.add(name[len("refs/heads/"):])
+        if not self.branch or not self.tip:
             raise Fail("no default branch on origin")
-        self.holder = tempfile.mkdtemp(prefix="docstemplate-")
-        self.dir = os.path.join(self.holder, "tree")
-        git(self.top, "worktree", "add", "--quiet", "--detach", self.dir, f"origin/{self.branch}")
         return self
 
-    def pending(self, branch):
-        return git(self.top, "ls-remote", "--exit-code", "--heads", "origin", branch,
-                   check=False).returncode == 0
+    def fetch(self):
+        if git(self.top, "cat-file", "-e", f"{self.tip}^{{commit}}", check=False).returncode:
+            git(self.top, "fetch", "--quiet", "origin", self.branch)
 
-    def dirty(self):
-        return bool(git_out(self.dir, "status", "--porcelain"))
+    def open(self, paths):
+        """Write `paths`, as the tip holds them, under self.dir."""
+        self.fetch()
+        self.shut()
+        self.holder = tempfile.mkdtemp(prefix="docstemplate-")
+        self.dir = os.path.join(self.holder, "tree")
+        os.makedirs(self.dir)
+        self.gitdir = git_out(self.top, "rev-parse", "--absolute-git-dir")
+        self.plumb("read-tree", self.tip)
+        names = self.plumb("ls-files", "-z", "--", *paths).stdout
+        if names:
+            self.plumb("checkout-index", "-z", "--stdin", data=names)
+        return self
+
+    def plumb(self, *args, data=None, check=True):
+        env = dict(os.environ, GIT_INDEX_FILE=os.path.join(self.holder, "index"))
+        # check-ignore takes plain paths and refuses the literal-pathspec switch.
+        literal = [] if args[0] == "check-ignore" else ["--literal-pathspecs"]
+        cmd = ["git", "--git-dir", self.gitdir, "--work-tree", self.dir, *literal,
+               "-c", "core.sparseCheckout=false", *args]
+        done = subprocess.run(cmd, cwd=self.dir, input=data, capture_output=True, env=env,
+                              check=False)
+        if check and done.returncode:
+            detail = done.stderr.decode("utf-8", "replace").strip().splitlines()
+            raise Fail(f"git {args[0]}: {detail[-1] if detail else 'failed'}")
+        return done
+
+    def dirty(self, paths):
+        """Stage what changed under `paths`. True when the result differs from the tip."""
+        live = [path for path in paths if os.path.lexists(os.path.join(self.dir, path))
+                or self.plumb("ls-files", "-z", "--", path).stdout]
+        # A path the repo ignores stays out, as it would in a checkout.
+        live = [path for path in live
+                if self.plumb("check-ignore", "-q", "--", path, check=False).returncode != 0]
+        if live:
+            self.plumb("add", "-A", "--", *live)
+        self.tree = self.plumb("write-tree").stdout.decode().strip()
+        return self.tree != git_out(self.top, "rev-parse", f"{self.tip}^{{tree}}")
 
     def commit(self, message):
-        git(self.dir, "add", "-A")
-        git(self.dir, "commit", "--quiet", "-m", message)
+        sign = ["-S"] if git_out(self.top, "config", "--bool", "commit.gpgsign") == "true" else []
+        done = self.plumb("commit-tree", self.tree, "-p", self.tip, *sign, "-m", message)
+        self.head = done.stdout.decode().strip()
 
-    def refresh(self):
-        git(self.top, "fetch", "--quiet", "origin")
-        git(self.dir, "checkout", "--quiet", "--detach", f"origin/{self.branch}")
+    def request(self, branch, title, body):
+        """Open the pull request for `branch` when none is open, then merge it.
+
+        Returns (merged, detail)."""
+        slug = github_slug(git_out(self.top, "remote", "get-url", "origin"))
+        if not slug:
+            return False, branch
+        at, cwd = ["--repo", slug], tempfile.gettempdir()
+        run(["gh", "pr", "create", *at, "--head", branch, "--base", self.branch,
+             "--title", title, "--body", body], cwd=cwd, check=False)
+        found = run(["gh", "pr", "list", *at, "--head", branch, "--state", "open",
+                     "--json", "url", "--jq", ".[0].url"], cwd=cwd, check=False)
+        url = found.stdout.decode("utf-8", "replace").strip()
+        if found.returncode or not url:
+            return False, branch
+        for style in ("--merge", "--squash"):
+            merged = run(["gh", "pr", "merge", url, style, "--delete-branch",
+                          "--subject", title, "--body", body], cwd=cwd, check=False)
+            if merged.returncode == 0:
+                return True, url
+        return False, url
 
     def land(self, how, branch, title, body):
         """Deliver the commit. Returns (landed, detail)."""
         if how == "push":
-            git(self.dir, "push", "--quiet", "origin", f"HEAD:refs/heads/{self.branch}")
-            return True, git_out(self.dir, "rev-parse", "--short", "HEAD")
-        git(self.dir, "push", "--quiet", "origin", f"HEAD:refs/heads/{branch}")
+            git(self.top, "push", "--quiet", "origin", f"{self.head}:refs/heads/{self.branch}")
+            return True, self.head[:7]
+        if how == "pr" and not github_slug(git_out(self.top, "remote", "get-url", "origin")):
+            raise Fail("pr landing needs a GitHub origin")
+        git(self.top, "push", "--quiet", "origin", f"{self.head}:refs/heads/{branch}")
         if how == "branch":
             return False, branch
-        made = run(["gh", "pr", "create", "--head", branch, "--base", self.branch,
-                    "--title", title, "--body", body], cwd=self.dir, check=False)
-        url = made.stdout.decode("utf-8", "replace").strip().splitlines()
-        if made.returncode or not url:
-            return False, branch
-        merged = run(["gh", "pr", "merge", url[-1], "--merge", "--delete-branch"],
-                     cwd=self.dir, check=False)
-        return merged.returncode == 0, url[-1]
+        return self.request(branch, title, body)
 
-    def close(self):
-        if self.dir:
-            git(self.top, "worktree", "remove", "--force", self.dir, check=False)
+    def follow(self):
+        """Fast-forward the clone's default branch to origin. A branch that would lose work stays."""
+        git(self.top, "fetch", "--quiet", "origin", self.branch, check=False)
+        if git_out(self.top, "symbolic-ref", "--quiet", "--short", "HEAD") == self.branch:
+            git(self.top, "merge", "--quiet", "--ff-only", f"origin/{self.branch}", check=False)
+        else:
+            git(self.top, "fetch", "--quiet", "origin", f"{self.branch}:{self.branch}", check=False)
+
+    def shut(self):
         if self.holder:
             shutil.rmtree(self.holder, ignore_errors=True)
-            git(self.top, "worktree", "prune", check=False)
+        self.holder = self.dir = None
+
+    close = shut
 
 
 COLLECT_TITLE = "docs(docstemplate): collect edits from the repos"
 COLLECT_BODY = "Edits made to shared docs in the repos, merged into the master by docstemplate hub sync."
 SYNC_TITLE = "Sync the shared docs with the docs template"
-SYNC_BODY = "Shared docs brought up to the master by docstemplate hub sync."
+SYNC_BODY = ("Shared docs brought up to the master by docstemplate hub sync.\n\n"
+             "The commit changes shared docs only, so it starts no pipeline. [skip ci]")
+LOCK = "hub.lock"
 
 
-def cmd_hub_sync(opts):
+def hold_lock(home):
+    """The hub's lock, or None when another run holds it."""
+    import fcntl
+    os.makedirs(home.dir, exist_ok=True)
+    handle = open(os.path.join(home.dir, LOCK), "w", encoding="utf-8")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+def join(*parts):
+    return posixpath.normpath(posixpath.join(*parts))
+
+
+def hub_sync(opts):
+    """Run the hub job. Returns (exit code, output lines)."""
     root, top, prefix = locate(opts)
     if not top:
         raise Fail(f"the template at {root} is not in a git repository")
@@ -792,69 +901,90 @@ def cmd_hub_sync(opts):
     keys = [key for key in home.repos() if not wanted or key in wanted]
     if wanted - set(keys):
         raise Usage(f"not registered: {', '.join(sorted(wanted - set(keys)))}")
+    prefix = prefix.replace(os.sep, "/")
     lines, open_count, queue, trees = [], 0, [], []
     master = Tree(top)
     trees.append(master)
     try:
-        master.open()
-        if master.pending(COLLECT_BRANCH):
-            print(f"pending\tmaster\t{COLLECT_BRANCH}")
-            return 1
+        master.probe(COLLECT_BRANCH)
+        if COLLECT_BRANCH in master.heads:
+            if dry or how != "pr" or not master.request(COLLECT_BRANCH, COLLECT_TITLE,
+                                                        COLLECT_BODY)[0]:
+                return 1, [f"pending\tmaster\t{COLLECT_BRANCH}"]
+            lines.append(f"landed\tmaster\t{COLLECT_BRANCH}")
+            master.probe(COLLECT_BRANCH)
+        master.open([prefix])
         mroot = os.path.normpath(os.path.join(master.dir, prefix))
         mdocs = os.path.join(mroot, "docs")
         rows, problems = check_manifest(mroot)
         if problems:
-            print("\n".join(problems))
-            return 1
+            return 1, problems
+        shared = [join(opts["docs"], row.rel) for row in rows] + [join(opts["docs"], STAMP)]
+        ignores = [".gitignore", join(opts["docs"], ".gitignore")]
+
+        def probe(key):
+            rtop = toplevel(os.path.expanduser(key))
+            if not rtop:
+                return key, None, "not a git repository"
+            try:
+                return key, Tree(rtop).probe(SYNC_BRANCH), ""
+            except Fail as err:
+                return key, None, str(err)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            probed = list(pool.map(probe, keys))
 
         # Collect: every repo's edits go into the master, one repo after another.
         work = []
-        for key in keys:
-            rtop = toplevel(os.path.expanduser(key))
-            if not rtop:
-                lines.append(f"skipped\t{key}\tnot a git repository")
+        for key, tree, trouble in probed:
+            if tree is None:
+                lines.append(f"skipped\t{key}\t{trouble}")
                 open_count += 1
                 continue
-            tree = Tree(rtop)
             trees.append(tree)
             try:
-                tree.open()
+                if SYNC_BRANCH in tree.heads:
+                    if dry or how != "pr" or not tree.request(SYNC_BRANCH, SYNC_TITLE,
+                                                              SYNC_BODY)[0]:
+                        lines.append(f"pending\t{key}\t{SYNC_BRANCH}")
+                        open_count += 1
+                        continue
+                    lines.append(f"landed\t{key}\t{SYNC_BRANCH}")
+                    tree.probe(SYNC_BRANCH)
+                    tree.follow()
+                tree.open(shared + ignores)
             except Fail as err:
                 lines.append(f"skipped\t{key}\t{err}")
                 open_count += 1
                 continue
-            if tree.pending(SYNC_BRANCH):
-                lines.append(f"pending\t{key}\t{SYNC_BRANCH}")
-                open_count += 1
-                continue
             rdocs = os.path.join(tree.dir, opts["docs"])
             overrides = home.overrides(key)
-            events, conflicts, behind = collect_tree(rows, mdocs, rdocs, [top, rtop], overrides)
+            events, conflicts, behind = collect_tree(rows, mdocs, rdocs, [top, tree.top],
+                                                     overrides)
             for kind, rel in events:
                 lines.append(f"{kind}\t{key}\t{rel}")
             for rel, reason, mark in conflicts:
                 lines.append(f"conflict\t{key}\t{rel}\t{reason}")
                 queue.append([key, rel, reason, mark])
                 open_count += 1
-            work.append((key, tree, rdocs, bool(events) or bool(overrides), behind, rtop))
+            work.append((key, tree, rdocs, bool(events) or bool(overrides), behind))
 
         # Land the master before any repo is brought up to it.
-        if master.dirty() and not dry:
-            master.commit(COLLECT_TITLE)
+        if not dry and master.dirty([join(prefix, "docs")]):
+            master.commit(f"{COLLECT_TITLE}\n\n{COLLECT_BODY}")
             landed, detail = master.land(how, COLLECT_BRANCH, COLLECT_TITLE, COLLECT_BODY)
             lines.append(f"{'landed' if landed else 'pr-open'}\tmaster\t{detail}")
             if not landed:
-                print("\n".join(lines))
-                return 1
-            master.refresh()
+                return 1, lines
+            master.follow()
 
         # Distribute: the repos that changed, or every repo with --all or --only.
-        for key, tree, rdocs, active, behind, rtop in work:
+        for key, tree, rdocs, active, behind in work:
             if not (active or opts["all"] or wanted):
                 if behind:
                     lines.append(f"stale\t{key}\t{behind}")
                 continue
-            events, open_items, used = pull_tree(rows, mdocs, rdocs, [top, rtop], False,
+            events, open_items, used = pull_tree(rows, mdocs, rdocs, [top, tree.top], False,
                                                  home.overrides(key))
             for kind, rel in events:
                 if kind not in ("edited", "new"):
@@ -863,13 +993,21 @@ def cmd_hub_sync(opts):
                 if not item.startswith(("conflict\t", "removed\t")):
                     lines.append(f"{item.split(chr(9))[0]}\t{key}\t{item.split(chr(9))[2]}")
                     open_count += 1
-            if dry or not tree.dirty():
+            if dry:
                 continue
-            tree.commit(SYNC_TITLE)
-            landed, detail = tree.land(how, SYNC_BRANCH, SYNC_TITLE, SYNC_BODY)
+            try:
+                if not tree.dirty(shared):
+                    continue
+                tree.commit(f"{SYNC_TITLE}\n\n{SYNC_BODY}")
+                landed, detail = tree.land(how, SYNC_BRANCH, SYNC_TITLE, SYNC_BODY)
+            except Fail as err:
+                lines.append(f"skipped\t{key}\t{err}")
+                open_count += 1
+                continue
             lines.append(f"{'landed' if landed else 'pr-open'}\t{key}\t{detail}")
             if landed:
                 home.consume(key, used)
+                tree.follow()
             else:
                 open_count += 1
         if not dry:
@@ -879,9 +1017,152 @@ def cmd_hub_sync(opts):
     finally:
         for tree in trees:
             tree.close()
+    return (1 if open_count else 0), lines
+
+
+def cmd_hub_sync(opts):
+    lock = None if opts["dry_run"] else hold_lock(Home(opts))
+    if lock is None and not opts["dry_run"]:
+        print("busy\tmaster\tanother hub run holds the lock")
+        return 1
+    try:
+        code, lines = hub_sync(opts)
+    finally:
+        if lock:
+            lock.close()
     if lines:
         print("\n".join(lines))
-    return 1 if open_count else 0
+    return code
+
+
+# ── the watch ────────────────────────────────────────────────────────────────
+
+WATCH_LABEL = "com.x85446.docstemplate-watch"
+WATCH_STATE = "watch.tsv"
+RETRY_AFTER = 900    # seconds before a run that left something open runs again
+COLLECT_AFTER = 900  # seconds between runs that ask the repos for their edits
+
+
+def template_mark(top, prefix, tip):
+    """What identifies the template's content at one commit."""
+    docs = git_out(top, "rev-parse", "--verify", "--quiet", f"{tip}:{join(prefix, 'docs')}")
+    manifest = git_out(top, "rev-parse", "--verify", "--quiet",
+                       f"{tip}:{join(prefix, 'manifest.tsv')}")
+    return f"{docs}.{manifest}" if docs and manifest else ""
+
+
+def master_mark(top, prefix):
+    tree = Tree(top).probe()
+    tree.fetch()
+    return template_mark(top, prefix.replace(os.sep, "/"), tree.tip)
+
+
+def cmd_watch_run(opts):
+    """One tick: run the hub job when the template changed or a run is due."""
+    root, top, prefix = locate(opts)
+    if not top:
+        raise Fail(f"the template at {root} is not in a git repository")
+    home = Home(opts)
+    lock = hold_lock(home)
+    if lock is None:
+        return 0
+    try:
+        state = {row[0]: row[1] for row in home.rows(WATCH_STATE) if len(row) > 1}
+        mark, now = master_mark(top, prefix), int(time.time())
+        idle = now - int(state.get("ran") or 0)
+        if mark != state.get("template"):
+            why = "the template changed"
+        elif state.get("open", "0") != "0" and idle >= RETRY_AFTER:
+            why = "the last run left something open"
+        elif idle >= COLLECT_AFTER:
+            why = "collecting edits from the repos"
+        else:
+            return 0
+        try:
+            code, lines = hub_sync(dict(opts, all=True, only=[], dry_run=False))
+        except Fail as err:
+            code, lines = 1, [f"skipped\tmaster\t{err}"]
+        home.save(WATCH_STATE, [["template", master_mark(top, prefix) or mark],
+                                ["ran", str(now)], ["open", str(code)]])
+    finally:
+        lock.close()
+    if lines:
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+        print("\n".join([f"run\t{stamp}\t{why}"] + lines), flush=True)
+    return code
+
+
+def watch_plist():
+    return os.path.expanduser(f"~/Library/LaunchAgents/{WATCH_LABEL}.plist")
+
+
+def launchctl(*args):
+    return run(["launchctl", *args], check=False)
+
+
+def cmd_watch_install(opts):
+    if sys.platform != "darwin":
+        raise Fail("watch install schedules with launchd, which macOS provides")
+    try:
+        every = int(opts["every"])
+    except ValueError:
+        raise Usage(f"--every takes a number of seconds, not {opts['every']}") from None
+    if every < 60:
+        raise Usage("--every takes 60 seconds or more")
+    import plistlib
+    logs = os.path.expanduser("~/.claude/log/docstemplate")
+    os.makedirs(logs, exist_ok=True)
+    os.makedirs(os.path.dirname(watch_plist()), exist_ok=True)
+    found = [os.path.dirname(shutil.which(name) or "") for name in ("python3", "git", "gh")]
+    path = [item for item in dict.fromkeys(found + ["/usr/bin", "/bin", "/usr/sbin", "/sbin"])
+            if item]
+    command = ["/usr/bin/env", "python3", os.path.realpath(__file__), "watch", "run"]
+    for flag in ("template", "home", "land"):
+        if opts[flag] and (flag != "land" or opts[flag] != "pr"):
+            command += [f"--{flag}", os.path.realpath(os.path.expanduser(opts[flag]))
+                        if flag != "land" else opts[flag]]
+    job = {"Label": WATCH_LABEL, "ProgramArguments": command, "StartInterval": every,
+           "RunAtLoad": True, "ProcessType": "Background", "LowPriorityIO": True,
+           "EnvironmentVariables": {"PATH": ":".join(path)},
+           "StandardOutPath": os.path.join(logs, "watch.log"),
+           "StandardErrorPath": os.path.join(logs, "watch.err")}
+    with open(watch_plist(), "wb") as handle:
+        plistlib.dump(job, handle)
+    domain = f"gui/{os.getuid()}"
+    launchctl("bootout", f"{domain}/{WATCH_LABEL}")
+    done = launchctl("bootstrap", domain, watch_plist())
+    if done.returncode:
+        raise Fail(f"launchctl bootstrap: {done.stderr.decode('utf-8', 'replace').strip()}")
+    return 0
+
+
+def cmd_watch_uninstall(opts):
+    launchctl("bootout", f"gui/{os.getuid()}/{WATCH_LABEL}")
+    if os.path.exists(watch_plist()):
+        os.unlink(watch_plist())
+    return 0
+
+
+def cmd_watch_status(opts):
+    import plistlib
+    lines, code = [], 0
+    try:
+        with open(watch_plist(), "rb") as handle:
+            every = plistlib.load(handle).get("StartInterval")
+        loaded = launchctl("print", f"gui/{os.getuid()}/{WATCH_LABEL}").returncode == 0
+        lines.append(f"schedule\t{WATCH_LABEL}\tevery {every}s" + ("" if loaded else ", not loaded"))
+        code = 0 if loaded else 1
+    except OSError:
+        lines.append(f"schedule\t{WATCH_LABEL}\tnot installed")
+        code = 1
+    state = {row[0]: row[1] for row in Home(opts).rows(WATCH_STATE) if len(row) > 1}
+    if state.get("ran"):
+        when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(state["ran"])))
+        left = state.get("open", "0") != "0"
+        lines.append(f"last-run\t{when}\t{'something is open' if left else 'nothing open'}")
+        code = code or (1 if left else 0)
+    print("\n".join(lines))
+    return code
 
 
 # ── entry ────────────────────────────────────────────────────────────────────
@@ -920,6 +1201,10 @@ def main(argv):
             return cmd_conflicts(opts)
         if head == ["hub", "resolve"]:
             return cmd_resolve(*operands(2), opts)
+        if head[:1] == ["watch"] and head[1:] in (["run"], ["install"], ["uninstall"], ["status"]):
+            operands(0)
+            return {"run": cmd_watch_run, "install": cmd_watch_install,
+                    "uninstall": cmd_watch_uninstall, "status": cmd_watch_status}[head[1]](opts)
         raise Usage(f"unknown command: {' '.join(words)}")
     except Usage as err:
         sys.stderr.write(f"docstemplate: {err}\n\n{USAGE}")

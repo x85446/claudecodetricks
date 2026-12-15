@@ -259,6 +259,8 @@ row per path, relative to `<repo>/docs`, with a mode.
 docstemplate/docstemplate hub sync             # collect edits, land the master, update the repos that changed
 docstemplate/docstemplate hub sync --all       # also bring idle repos up to the master
 docstemplate/docstemplate hub conflicts        # conflicts the last run left open
+docstemplate/docstemplate watch install        # launchd tick every 60 seconds
+docstemplate/docstemplate watch status         # the schedule and the last run
 docstemplate/docstemplate repo status <repo>   # how one working tree departs from the master
 docstemplate/docstemplate repo pull <repo>     # bring one working tree up to the master
 docstemplate/docstemplate manifest check       # manifest and template tree agree
@@ -268,14 +270,26 @@ python3 -m unittest discover -s docstemplate/tests
 The master is the template as committed on origin's default branch, never a
 working tree or a feature branch. Each repo's `docs/.docstemplate.tsv` stamps
 every shared file with the master version it last synced to, which is the base
-of the next three-way merge. `hub sync` reads each registered repo from its
-origin default branch in a temporary checkout, merges every repo's edits into
+of the next three-way merge. `hub sync` reads each registered repo's
+default branch as origin holds it, merges every repo's edits into
 the master, lands that commit, and then gives each repo that changed one sync
-commit. An idle repo is reported `stale` and costs no commit. Overlapping edits
-are a `conflict`: the repo's copy stays as it is until a session here puts the
-standing wording into the master and runs `hub resolve <repo> <path>`. A file
-deleted in one repo is reported and never spread; shared files are deleted in
-the master.
+commit. It builds that commit without a checkout, so no working tree and no
+local hook takes part, and the commit carries `[skip ci]`. An idle repo is
+reported `stale` and costs no commit. Overlapping edits are a `conflict`: the
+repo's copy stays as it is until a session here puts the standing wording into
+the master and runs `hub resolve <repo> <path>`. A file deleted in one repo is
+reported and never spread; shared files are deleted in the master. One repo's
+failure is `skipped` and never stops the run. After a commit lands, the
+registered clone fast-forwards its default branch when that loses no work.
+
+`watch install` schedules `watch run` with launchd, one tick a minute. A tick
+costs one call to this repo's origin. It runs `hub sync --all` when the
+template's `docs/` or `manifest.tsv` changed, 15 minutes after a run that left
+something open, and every 15 minutes to collect edits made in the repos.
+`pr` landing needs a GitHub origin. A repo whose merge to the default branch
+deploys, or whose `docs/` is the source of a published site with no exclusion
+for `engineering/`, `pm/` and `tests/`, is registered only once that is
+settled.
 
 The registry of repos and the conflict queue live in `~/.claude/docstemplate/`,
 outside this public repo. A file named `.rules.md` holds the rules for writing
