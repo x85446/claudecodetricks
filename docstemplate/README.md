@@ -84,7 +84,7 @@ pushes `docstemplate/sync` and stops. `pr` needs a GitHub origin. A sync branch
 that is still on a remote is `pending`: a `pr` run opens its pull request when
 none is open and merges it, and the repo stays `pending` while that fails.
 
-One repo's failure never stops the run. An unreachable origin, a refused push
+Repos land four at a time, each apart from the others. One repo's failure never stops the run. An unreachable origin, a refused push
 or a missing default branch is `skipped` for that repo, and every other repo
 proceeds. A lock in the registry directory lets one hub run work at a time; a
 second run prints `busy` and exits 1.
