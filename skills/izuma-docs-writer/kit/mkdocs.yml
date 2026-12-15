@@ -32,11 +32,13 @@ theme:
       toggle:
         icon: material/weather-sunny
         name: Switch to light mode
-# Internal trees of the docs layout. They hold requirements, product
-# management documents, test records and tutorials, never reader pages.
+# Internal trees of the docs layout. They hold engineering and operations
+# requirements, product management documents, test records and tutorials,
+# never reader pages.
 exclude_docs: |
   /engineering/
   /pm/
+  /ops/
   /tests/
   /tutorials/
 validation:

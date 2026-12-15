@@ -182,6 +182,16 @@ class Kit(Temp):
         self.assertIn("config\tmkdocs.yml\texclude_docs lacks /engineering/", out)
         self.assertNotIn("exclude_docs lacks /pm/", out)
 
+    def test_status_wants_an_exclude_for_the_ops_tree(self):
+        run(TOOL, "kit", "install", self.tmp)
+        os.makedirs(os.path.join(self.tmp, "docs/ops/requirements/generic"))
+        config = os.path.join(self.tmp, "mkdocs.yml")
+        _, out, _ = run(TOOL, "kit", "status", self.tmp)
+        self.assertNotIn("exclude_docs lacks /ops/", out)
+        write(config, slurp(config).replace("  /ops/\n", ""))
+        _, out, _ = run(TOOL, "kit", "status", self.tmp)
+        self.assertIn("config\tmkdocs.yml\texclude_docs lacks /ops/", out)
+
     def test_status_reports_a_missing_pin(self):
         run(TOOL, "kit", "install", self.tmp)
         os.remove(os.path.join(self.tmp, "docs-requirements.txt"))

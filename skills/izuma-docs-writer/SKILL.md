@@ -2,7 +2,7 @@
 name: izuma-docs-writer
 description: "Builds and writes product documentation to the Izuma standard: a Material for MkDocs site that carries the Izuma brand (logo, palette, Poppins, light and dark schemes), builds in strict mode, loads nothing from another host, and passes a page-by-page site check. Use to set up or convert a repo's docs site, to write or revise pages to the standard, or to audit a site against it. Triggers: \"/izuma-docs-writer\", \"izuma docs\", \"brand the docs\", \"the docs site is not styled right\", \"make the docs look like edgev2docs\", \"set up mkdocs for this repo\", \"write this guide to the izuma standard\", \"check the docs against the standard\". Keeping user docs true to shipped features is /user-docs."
 argument-hint: "[setup | write <page or topic> | check]"
-version: 1.0.0
+version: 1.1.0
 ---
 
 # /izuma-docs-writer — documentation to the Izuma standard
@@ -115,8 +115,9 @@ audit what the pages say: step 10 hands that to `check` mode.
      `make clean` to prove this change.
 6. **Keep internal documents out.** `exclude_docs` in `mkdocs.yml` names each
    internal tree that exists under the docs directory: `/engineering/`, `/pm/`,
-   `/tests/` and `/tutorials/`. They hold requirements, product management
-   documents, test records and tutorials. No reader page lives under them.
+   `/ops/`, `/tests/` and `/tutorials/`. They hold engineering and operations
+   requirements, product management documents, test records and tutorials. No
+   reader page lives under them.
 7. **Build and check.** Run `make docs`, then `make docs-site-check`. Fix each
    problem line at its source and rerun until the check prints `problems 0`.
 8. **Look at it.** Run the [visual check](#visual-check).
