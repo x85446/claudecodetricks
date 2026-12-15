@@ -18,7 +18,7 @@ Checks, each named for the requirement it verifies:
              schemes, the site navigation and the six theme features, and the
              search index is built.              documentation-rendering-theme-001
   published  No page comes from an internal tree of the docs layout
-             (engineering/, pm/, tests/, tutorials/).
+             (engineering/, pm/, ops/, tests/, tutorials/).
                                                  documentation-structure-published-001
   prefix     The site serves under each --prefix (default /docs/): every page
              and every file it references returns 200 and stays under the
@@ -54,7 +54,7 @@ SCHEME_TOKENS = ("--izuma-header-bg", "--izuma-header-fg", "--izuma-link-fg", "-
 SCHEME_BG = {"default": "#ffffff", "slate": "#1e2129"}
 SCHEME_TEXT = {"default": "#1f2129", "slate": "#e2e4e9"}
 # Trees of the docs layout that hold internal documents, never reader pages.
-INTERNAL = ("engineering", "pm", "tests", "tutorials")
+INTERNAL = ("engineering", "pm", "ops", "tests", "tutorials")
 EXTERNAL = re.compile(r"^(https?:)?//", re.I)
 SKIP_SCHEMES = ("mailto:", "data:", "javascript:", "#", "tel:")
 CSS_URL = re.compile(r"url\(\s*['\"]?([^'\")]+)['\"]?\s*\)|@import\s+['\"]([^'\"]+)['\"]")

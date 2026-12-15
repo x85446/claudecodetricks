@@ -45,7 +45,7 @@ FEATURES = ("navigation.sections", "navigation.top", "navigation.footer",
 EXTENSIONS = ("admonition", "attr_list", "md_in_html", "def_list", "tables", "toc",
               "pymdownx.highlight", "pymdownx.superfences", "pymdownx.tabbed")
 VALIDATION = ("omitted_files", "absolute_links", "unrecognized_links", "anchors")
-INTERNAL = ("engineering", "pm", "tests", "tutorials")
+INTERNAL = ("engineering", "pm", "ops", "tests", "tutorials")
 # The requirement files of the docs template, with the IDs each must hold.
 STANDARD_DIR = "engineering/requirements/generic/documentation"
 STANDARD = {
