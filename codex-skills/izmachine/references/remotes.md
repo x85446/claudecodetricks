@@ -164,6 +164,18 @@ remain stable across URL changes. Source failures retain stale membership;
 manual/directory entries win. `incus/local` is an endpoint label, not proof of
 physical locality. Host/member evidence determines the guest's displayed remote.
 
+## Gossip between daemons
+
+Daemons on different computers can share membership and host metadata through
+gossip. Gossip is off unless the user config has a `[daemon.gossip]` table;
+without one, `izmm daemon peers --format json` returns `enabled:false`. It
+carries each daemon's name, address, platform, build and load. It carries no
+inventory and runs no commands: list another computer through its remote.
+
+A member's `state` (`alive`, `suspect`, `dead`, `left`) is this daemon's own
+judgment, and another daemon can hold a different one. Revalidate before acting
+on a member, for example with `izmm daemon status --remote B --format json`.
+
 ## Docker context remotes
 
 `remote add build docker:echo` registers a context the docker client already
