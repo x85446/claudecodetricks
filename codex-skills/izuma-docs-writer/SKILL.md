@@ -1,12 +1,12 @@
 ---
 name: "izuma-docs-writer"
-description: "Builds and writes product documentation to the Izuma standard: a Material for MkDocs site that carries the Izuma brand (logo, palette, Poppins, light and dark schemes), builds in strict mode, loads nothing from another host, and passes a page-by-page site check. Use to set up or convert a repo's docs site, to write or revise pages to the standard, or to audit a site against it. Triggers: \"$izuma-docs-writer\", \"izuma docs\", \"brand the docs\", \"the docs site is not styled right\", \"make the docs look like edgev2docs\", \"set up mkdocs for this repo\", \"write this guide to the izuma standard\", \"check the docs against the standard\". Keeping user docs true to shipped features is $user-docs."
+description: "Builds and writes product documentation to the Izuma standard: a Material for MkDocs site that carries the Izuma brand (logo, palette, Poppins, light and dark schemes), builds in strict mode, loads nothing from another host, keeps one version of the docs per release behind a version selector, and passes a page-by-page site check. Use to set up or convert a repo's docs site, to write or revise pages to the standard, to publish the docs of a release, or to audit a site against it. Triggers: \"$izuma-docs-writer\", \"izuma docs\", \"brand the docs\", \"version the docs\", \"docs version dropdown\", \"publish the docs for this release\", \"the docs site is not styled right\", \"make the docs look like edgev2docs\", \"set up mkdocs for this repo\", \"write this guide to the izuma standard\", \"check the docs against the standard\". Keeping user docs true to shipped features is $user-docs."
 ---
 
 
 # $izuma-docs-writer — documentation to the Izuma standard
 
-**Version:** 1.1.0
+**Version:** 1.2.0
 
 <!-- codex-port: Codex frontmatter permits only name and description, so the
      version lives here in the body. Read it from this line when stamping a
@@ -36,18 +36,20 @@ Invoked with Codex's explicit `$name` syntax. Each must also exist under Codex's
   brand, HTML, PDF, manual pages, preview), `structure.md` (published content,
   navigation, home page), `writing.md` (present behavior, style) and
   `procedures.md` (task instructions, guide sections, commands and expected
-  output). Read all four before any work. They are the authority: where this
-  skill and a requirement disagree, the requirement wins.
+  output) and `versions.md` (one version per release, publishing a release,
+  version addresses, the version selector, the notice on an older version,
+  search within a version). Read all five before any work. They are the
+  authority: where this skill and a requirement disagree, the requirement wins.
 - **The kit** is how an Izuma repo meets them. It lives in this skill at `kit/`
-  and holds the Izuma brand, the MkDocs config, the site check and the page
-  templates. [references/standard.md](references/standard.md) maps every
+  and holds the Izuma brand, the MkDocs config, the version script, the release
+  publisher, the site check and the page templates. [references/standard.md](references/standard.md) maps every
   requirement ID to the kit part that meets it and the check that proves it.
 
-The master copy of the four files is
+The master copy of the five files is
 `~/workspace/x85446/claudecodetricks/docstemplate/docs/engineering/requirements/generic/documentation/`.
 `kit status` prints a `standard` line when a repo's copy is missing or lacks a
 requirement the kit implements. In that case the master is the authority: read
-the four files there, never edit the repo's copies (the `docstemplate` sync owns
+the five files there, never edit the repo's copies (the `docstemplate` sync owns
 them), and report the stale template as a departure.
 
 ```bash
@@ -64,7 +66,7 @@ Flags parse in any position: `--docs <dir>`, `--scripts <dir>`, `--config <file>
 
 | Owner | Files | Rule |
 | --- | --- | --- |
-| `kit` | `docs/stylesheets/izuma.css`, `docs/assets/brand/**`, `scripts/docs-site-check.py` | The same in every repo. `kit install` overwrites them and `kit status` reports a copy that differs. Never edit them in a repo. |
+| `kit` | `docs/stylesheets/izuma.css`, `docs/assets/brand/**`, `docs/javascripts/izuma-versions.js`, `scripts/docs-site-check.py`, `scripts/docs-versions.py` | The same in every repo. `kit install` overwrites them and `kit status` reports a copy that differs. Never edit them in a repo. |
 | `repo` | `mkdocs.yml`, the docs requirements file | Starters. `kit install` writes one only when it is absent. The repo owns the navigation and the site name. |
 
 A brand or check change is made once, in `kit/` in claudecodetricks. A session
@@ -87,7 +89,7 @@ Work on a feature branch, as `$feature-branch` requires.
 Setup brings the build, the theme and the brand to the standard. It does not
 audit what the pages say: step 10 hands that to `check` mode.
 
-1. **Read the state.** Run `$D kit status .` and keep its output. Read the four
+1. **Read the state.** Run `$D kit status .` and keep its output. Read the five
    requirement files and the repo's `mkdocs.yml`, `Makefile` and `makehelp.sh`.
    Then find what `make docs` runs. When it is `mkdocs build` on `mkdocs.yml`,
    the repo builds directly. When it is a script that copies `docs/` elsewhere,
@@ -100,8 +102,8 @@ audit what the pages say: step 10 hands that to `check` mode.
 3. **Bring `mkdocs.yml` to the standard.** `kit/mkdocs.yml` is the reference.
    - Fix every `config` line of the status output.
    - Copy every key of the reference that the repo's config lacks, `copyright`,
-     `extra.generator`, the `toc`, `pymdownx.tabbed` and `search` settings
-     included.
+     `extra.generator`, `extra.version`, `extra_javascript`, the `toc`,
+     `pymdownx.tabbed` and `search` settings included.
    - Keep the repo's `site_name`, `site_description`, `nav`, `docs_dir` and
      `use_directory_urls`. Both values of `use_directory_urls` meet the
      standard, and a change moves every page URL.
@@ -110,8 +112,8 @@ audit what the pages say: step 10 hands that to `check` mode.
 
    A starter that `kit install` wrote needs its `site_name`, `site_description`
    and `nav` filled in.
-4. **Pin the tools.** The docs requirements file pins `mkdocs` and
-   `mkdocs-material` to the versions in `kit/docs-requirements.txt`. Keep the
+4. **Pin the tools.** The docs requirements file pins `mkdocs`,
+   `mkdocs-material` and `mike` to the versions in `kit/docs-requirements.txt`. Keep the
    repo's other pins.
 5. **Wire the make targets** under the `$dev-makefiles` conventions: the `##@
    Docs` section, `.PHONY`, a `##` help line, logic over 10 lines in
@@ -124,6 +126,8 @@ audit what the pages say: step 10 hands that to `check` mode.
    | `docs-run` | `docs-serve` | Alias, no recipe. |
    | `docs-site-check` | `docs` | `python3 scripts/docs-site-check.py $(DOCS_OUT)` |
    | `check` | adds `docs-site-check` | Fails when the built site departs from the standard. |
+   | `docs-release` | the docs virtualenv | `MIKE=<virtualenv>/bin/mike python3 scripts/docs-versions.py version publish $(VERSION) $(ARGS)`. Publishes this checkout as the version of `VERSION`. Exits non-zero without `VERSION`. |
+   | `docs-versions` | none | `python3 scripts/docs-versions.py site export $(DOCS_VERSIONS_OUT)`, then `python3 scripts/docs-site-check.py $(DOCS_VERSIONS_OUT)`. Writes the site of every release and checks it. |
 
    - Add `--prefix <path>` to `docs-site-check` for each path the site is
      published under. With no `--prefix` the check serves the site under
@@ -141,6 +145,8 @@ audit what the pages say: step 10 hands that to `check` mode.
    reader page lives under them.
 7. **Build and check.** Run `make docs`, then `make docs-site-check`. Fix each
    problem line at its source and rerun until the check prints `problems 0`.
+   Then wire the deployment to the [release history](#release-history): what
+   publishes the site ships `$(DOCS_VERSIONS_OUT)`.
 8. **Look at it.** Run the [visual check](#visual-check).
 9. **Confirm the build.** `$D kit status .` prints nothing and exits 0. A
    `standard` line is the one exception: the `docstemplate` sync clears it, not
@@ -161,9 +167,12 @@ and points MkDocs at that directory. In such a repo:
 
 - `docs` keeps the repo's staging command. That command builds in strict mode:
   `--strict` on the command line, or `strict=True` through the MkDocs API.
-- The staging step copies `docs/stylesheets/` and `docs/assets/` with the pages.
-  Without them the site builds with no brand, and the site check reports every
-  brand file as missing from the build.
+- The staging step copies `docs/stylesheets/`, `docs/assets/` and
+  `docs/javascripts/` with the pages. Without them the site builds with no
+  brand and no version script, and the site check reports each file as missing
+  from the build.
+- `docs-release` runs the staging step first and passes the staged config:
+  `docs-versions.py version publish $(VERSION) --config <staged mkdocs.yml>`.
 - The staging step copies reader pages only, so the internal trees never reach
   the staging directory. Keep `exclude_docs` in `mkdocs.yml` all the same: it
   protects a direct `mkdocs build`.
@@ -172,9 +181,52 @@ and points MkDocs at that directory. In such a repo:
 - The generators of the PDF and the manual pages stay as they are. Compare
   their output before and after the change.
 
+## Release history
+
+The site holds one version of the documentation per release (`versions.md`).
+The reader picks a release in the version selector of the header and reads the
+documentation as it stood at that release.
+
+- **The published site lives on the git branch `docs-versions`.** It holds a
+  directory per release, `latest/` as a copy of the newest release,
+  `versions.json`, which lists them newest first, and a root page that opens
+  `latest/`. `mike` writes the branch. The branch is the archive of every
+  release: push it, and never edit it by hand.
+- **Publish a release** with `make docs-release VERSION=<release>`. It builds
+  the checkout in strict mode, then adds or replaces the directory of that
+  release and no other. `latest` moves only when the release is the newest, so
+  a correction to an older release leaves it alone. `ARGS=--push` also pushes
+  the branch; without it the release exists in this clone only.
+- **Name a release as the product names it**: `1.2`, `v1.2.0`, or a date such
+  as `2026-12-07`. Keep one scheme per repo, because the names set the order of
+  the selector. `latest` is reserved.
+- **Export and check** with `make docs-versions`. It writes the whole site into
+  `$(DOCS_VERSIONS_OUT)` and runs the site check there. The page checks read
+  `latest/`; an older release passed them when it was published and stays as it
+  was.
+- **Deploy the export.** An image, a bucket or a pages host ships
+  `$(DOCS_VERSIONS_OUT)`. `$(DOCS_OUT)` is one build with no list of versions:
+  it is the author's preview, and its selector stays empty.
+- **A repo with no published version** publishes its current release once. That
+  version is the first entry of the history and the last row of the selector.
+
+`extra.version` in `mkdocs.yml` turns on the theme's selector, which reads
+`versions.json` when a page opens, so a page of an older release lists the
+releases published after it. `docs/javascripts/izuma-versions.js` opens the same
+page in the selected release, or that release's home page when the page does
+not exist there, and shows the notice on every page of an older release. Each
+release carries its own search index. Every address is relative, so the whole
+site serves under any path prefix.
+
+```bash
+python3 scripts/docs-versions.py version list                  # <release> <title> <aliases>
+python3 scripts/docs-versions.py version publish 1.2 [--push]  # what make docs-release runs
+python3 scripts/docs-versions.py site export build/docs-versions
+```
+
 ## Mode: write
 
-1. **Read** the four requirement files, `mkdocs.yml` and the pages that the new
+1. **Read** the five requirement files, `mkdocs.yml` and the pages that the new
    page links to or replaces.
 2. **Pick the page type** and start from its template in `kit/templates/`:
 
@@ -215,13 +267,17 @@ requirement ID it breaks:
    requirement files.
 2. `make docs`: the strict build.
 3. `make docs-site-check`, or `python3 scripts/docs-site-check.py <site-dir>`
-   when the target is absent: links, assets, brand, theme, published content
-   and path prefix.
-4. The pages: read each against `structure.md`, `writing.md` and
+   when the target is absent: links, assets, brand, theme, published content,
+   path prefix and the version selector.
+4. `make docs-versions`: the site of every release. Report a repo that has
+   published no version, a release of the product that
+   `python3 scripts/docs-versions.py version list` does not show, and a
+   deployment that ships `$(DOCS_OUT)`.
+5. The pages: read each against `structure.md`, `writing.md` and
    `procedures.md`. Report a guide that lacks a template section, a command
    without expected output, a page outside the navigation's goal groups, and a
    home page that does not say what the product is.
-5. The editions: `documentation-rendering-pdf-001` and
+6. The editions: `documentation-rendering-pdf-001` and
    `documentation-rendering-man-001` require a PDF and manual pages. The kit
    builds the HTML site only. Report an edition the repo does not build.
 
@@ -280,6 +336,11 @@ page looks broken.
   prefix.
 - **Never edit a kit-owned file in a repo.** `kit status` reports it and
   `kit install` restores it.
+- **Never edit a published version by hand.** A correction is a change to the
+  source at that release, published with `make docs-release VERSION=<release>`.
+- **Never put a `site_url` in the config to make the selector work.** The kit's
+  script finds the same page from the page's own address; a fixed URL breaks
+  the path prefix.
 - **Never publish an internal document.** Requirements, plans, test records
   and audit material stay out of the site, its search index, the PDF and the
   manual pages.

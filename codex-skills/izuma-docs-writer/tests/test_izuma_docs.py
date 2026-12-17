@@ -6,7 +6,8 @@ Run: python3 -m unittest discover -s skills/izuma-docs-writer/tests
 The site check runs against a hand-built site that carries the markers of a
 Material for MkDocs build, so the suite needs no MkDocs. RealBuild builds the
 kit with MkDocs when the MKDOCS environment variable names a `mkdocs` that has
-Material installed, and skips otherwise.
+Material installed, and skips otherwise. It publishes releases too when `mike`
+sits beside that `mkdocs`.
 """
 import os
 import shutil
@@ -19,12 +20,14 @@ SKILL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOL = os.path.join(SKILL, "scripts", "izuma-docs")
 KIT = os.path.join(SKILL, "kit")
 CHECK = os.path.join(KIT, "scripts", "docs-site-check.py")
+VERSIONS = os.path.join(KIT, "scripts", "docs-versions.py")
 
 PAGE = """<!doctype html>
 <html><head>
 <link rel="icon" href="{up}assets/brand/favicon-32.png">
 <link rel="stylesheet" href="{up}stylesheets/izuma.css">
-<script id="__config" type="application/json">{{"base": ".", "features": ["navigation.sections", "navigation.top", "navigation.footer", "search.highlight", "search.suggest", "content.code.copy"]}}</script>
+<script id="__config" type="application/json">{{"base": ".", "version": {{"provider": "mike", "alias": true}}, "features": ["navigation.sections", "navigation.top", "navigation.footer", "search.highlight", "search.suggest", "content.code.copy"]}}</script>
+<script src="{up}javascripts/izuma-versions.js"></script>
 {head}
 </head>
 <body data-md-color-scheme="default">
@@ -59,7 +62,9 @@ class Temp(unittest.TestCase):
 
 
 MAKEFILE = ("docs:\n\t@true\ndocs-check:\n\t@true\ndocs-serve: docs\n\t@true\n"
-            "docs-run: docs-serve\ndocs-site-check: docs\n\t@python3 scripts/docs-site-check.py build/docs\n")
+            "docs-run: docs-serve\ndocs-site-check: docs\n\t@python3 scripts/docs-site-check.py build/docs\n"
+            "docs-release: docs\n\t@python3 scripts/docs-versions.py version publish $(VERSION)\n"
+            "docs-versions:\n\t@python3 scripts/docs-versions.py site export build/docs-versions\n")
 STANDARD = os.path.join(os.path.dirname(os.path.dirname(SKILL)), "docstemplate", "docs",
                         "engineering", "requirements", "generic", "documentation")
 
@@ -77,9 +82,10 @@ class Kit(Temp):
         self.assertEqual(rc, 0)
         verbs = [line.split("\t")[0] for line in out.splitlines()]
         self.assertEqual(verbs.count("wrote"), 2)
-        self.assertEqual(verbs.count("copied"), 17)
+        self.assertEqual(verbs.count("copied"), 19)
         for rel in ("docs/stylesheets/izuma.css", "docs/assets/brand/izuma-logo-mono-white.svg",
-                    "docs/assets/brand/fonts/OFL.txt", "scripts/docs-site-check.py",
+                    "docs/assets/brand/fonts/OFL.txt", "docs/javascripts/izuma-versions.js",
+                    "scripts/docs-site-check.py", "scripts/docs-versions.py",
                     "mkdocs.yml", "docs-requirements.txt"):
             self.assertTrue(os.path.isfile(os.path.join(self.tmp, rel)), rel)
         config = slurp(os.path.join(self.tmp, "mkdocs.yml"))
@@ -136,6 +142,30 @@ class Kit(Temp):
         write(os.path.join(self.tmp, "Makefile"), MAKEFILE.replace("@python3 scripts/docs-site-check.py build/docs", "@true"))
         _, out, _ = run(TOOL, "kit", "status", self.tmp)
         self.assertIn("make\tdocs-site-check\tdoes not run docs-site-check.py", out)
+
+    def test_status_reports_a_release_target_that_does_not_run_the_publisher(self):
+        run(TOOL, "kit", "install", self.tmp)
+        write(os.path.join(self.tmp, "Makefile"), MAKEFILE.replace("python3 scripts/docs-versions.py", "mike"))
+        _, out, _ = run(TOOL, "kit", "status", self.tmp)
+        self.assertIn("make\tdocs-release\tdoes not run docs-versions.py", out)
+        self.assertIn("make\tdocs-versions\tdoes not run docs-versions.py", out)
+        self.assertNotIn("make\tdocs-site-check\t", out)
+
+    def test_status_wants_the_version_selector(self):
+        run(TOOL, "kit", "install", self.tmp)
+        config = os.path.join(self.tmp, "mkdocs.yml")
+        text = slurp(config).replace("  version:\n    provider: mike\n    alias: true\n", "")
+        write(config, text.replace("extra_javascript:\n  - javascripts/izuma-versions.js\n", ""))
+        _, out, _ = run(TOOL, "kit", "status", self.tmp)
+        self.assertIn("config\tmkdocs.yml\textra.version.provider is unset, want mike", out)
+        self.assertIn("config\tmkdocs.yml\textra.version.alias is unset, want true", out)
+        self.assertIn("config\tmkdocs.yml\textra_javascript lacks javascripts/izuma-versions.js", out)
+
+    def test_status_wants_the_mike_pin(self):
+        run(TOOL, "kit", "install", self.tmp)
+        write(os.path.join(self.tmp, "docs-requirements.txt"), "mkdocs==1.6.1\nmkdocs-material==9.6.23\n")
+        _, out, _ = run(TOOL, "kit", "status", self.tmp)
+        self.assertIn("requirements\tdocs-requirements.txt\tdoes not pin mike", out)
 
     def test_status_wants_the_izuma_footer(self):
         run(TOOL, "kit", "install", self.tmp)
@@ -341,6 +371,106 @@ class SiteCheck(Temp):
         self.assertEqual(rc, 1)
         self.assertIn("published\tengineering/requirements/x/index.html\tbuilt from docs/engineering/", out)
 
+    def test_a_page_without_the_version_selector_fails(self):
+        site = self.site()
+        page = os.path.join(site, "guide/index.html")
+        text = slurp(page).replace('"version": {"provider": "mike", "alias": true}, ', "")
+        write(page, text.replace('<script src="../javascripts/izuma-versions.js"></script>', ""))
+        rc, out = self.check(site)
+        self.assertEqual(rc, 1)
+        self.assertIn("versions\tguide/index.html\tno version selector", out)
+        self.assertIn("versions\tguide/index.html\tdoes not load javascripts/izuma-versions.js", out)
+        self.assertNotIn("versions\tindex.html", out)
+
+    def test_a_build_without_the_version_script_fails(self):
+        site = self.site()
+        os.remove(os.path.join(site, "javascripts/izuma-versions.js"))
+        rc, out = self.check(site, "--skip", "links", "--skip", "prefix")
+        self.assertEqual(rc, 1)
+        self.assertIn("versions\tjavascripts/izuma-versions.js\tmissing from the build", out)
+
+    def releases(self, listed='[{"version": "2.0", "title": "2.0", "aliases": ["latest"]},'
+                              ' {"version": "1.0", "title": "1.0", "aliases": []}]'):
+        """The site of every release: 2.0 and 1.0, latest as a copy of 2.0."""
+        whole = os.path.join(self.tmp, "whole")
+        shutil.rmtree(whole, ignore_errors=True)
+        shutil.rmtree(os.path.join(self.tmp, "site"), ignore_errors=True)
+        build = self.site()
+        for name in ("1.0", "2.0", "latest"):
+            shutil.copytree(build, os.path.join(whole, name))
+        write(os.path.join(whole, "versions.json"), listed)
+        write(os.path.join(whole, "index.html"),
+              '<html><head><noscript><meta http-equiv="refresh" content="1; url=latest/"></noscript>'
+              '<script>window.location.replace("latest/" + window.location.hash);</script></head>'
+              '<body><a href="latest/">latest/</a></body></html>')
+        return whole
+
+    def test_the_site_of_every_release_passes(self):
+        rc, out = self.check(self.releases(), "--prefix", "/docs/", "--prefix", "/a/b/")
+        self.assertEqual(out.strip(), "docs-site-check\tpages 2\tproblems 0")
+        self.assertEqual(rc, 0)
+
+    def test_the_page_checks_read_the_newest_release(self):
+        whole = self.releases()
+        write(os.path.join(whole, "1.0/index.html"), "<html><body><h1>Another theme</h1></body></html>")
+        self.assertEqual(self.check(whole)[0], 0)
+        os.remove(os.path.join(whole, "latest/assets/brand/favicon-32.png"))
+        os.remove(os.path.join(whole, "2.0/assets/brand/favicon-32.png"))
+        rc, out = self.check(whole)
+        self.assertEqual(rc, 1)
+        self.assertIn("brand\tassets/brand/favicon-32.png\tmissing from the build", out)
+
+    def test_a_listed_release_without_a_directory_fails(self):
+        whole = self.releases()
+        shutil.rmtree(os.path.join(whole, "1.0"))
+        rc, out = self.check(whole)
+        self.assertEqual(rc, 1)
+        self.assertIn("versions\tversions.json\tlists 1.0, which has no home page in the site", out)
+
+    def test_an_unlisted_directory_fails(self):
+        whole = self.releases()
+        shutil.copytree(os.path.join(whole, "1.0"), os.path.join(whole, "0.9"))
+        rc, out = self.check(whole)
+        self.assertEqual(rc, 1)
+        self.assertIn("versions\t0.9\ta directory that versions.json does not list", out)
+
+    def test_latest_must_be_the_newest_release(self):
+        whole = self.releases('[{"version": "2.0", "title": "2.0", "aliases": []},'
+                              ' {"version": "1.0", "title": "1.0", "aliases": ["latest"]}]')
+        rc, out = self.check(whole)
+        self.assertEqual(rc, 1)
+        self.assertIn("versions\tversions.json\tmarks 1.0 as latest; the newest release is 2.0", out)
+        whole = self.releases('[{"version": "2.0", "title": "2.0", "aliases": []},'
+                              ' {"version": "1.0", "title": "1.0", "aliases": []}]')
+        shutil.rmtree(os.path.join(whole, "latest"))
+        rc, out = self.check(whole)
+        self.assertIn("versions\tversions.json\tmarks 0 versions as latest, want one", out)
+
+    def test_latest_must_hold_the_newest_release(self):
+        whole = self.releases()
+        page = os.path.join(whole, "latest/guide/index.html")
+        write(page, slurp(page).replace("Home", "Start"))
+        rc, out = self.check(whole)
+        self.assertEqual(rc, 1)
+        self.assertIn("versions\tlatest\tdiffers from 2.0, the newest release", out)
+
+    def test_the_site_root_must_open_latest(self):
+        whole = self.releases()
+        home = os.path.join(whole, "index.html")
+        write(home, slurp(home).replace("latest/", "/docs/latest/"))
+        rc, out = self.check(whole, "--skip", "prefix")
+        self.assertEqual(rc, 1)
+        self.assertIn("versions\tindex.html\topens /docs/latest/, want latest/", out)
+        os.remove(home)
+        rc, out = self.check(whole, "--skip", "prefix")
+        self.assertIn("versions\tindex.html\tmissing: the site root does not open latest/", out)
+
+    def test_a_broken_list_of_versions_fails(self):
+        whole = self.releases("{}")
+        rc, out = self.check(whole)
+        self.assertEqual(rc, 1)
+        self.assertIn("versions\tversions.json\tis not a list of versions", out)
+
     def test_skip_drops_a_check(self):
         site = self.site()
         os.remove(os.path.join(site, "assets/brand/favicon-32.png"))
@@ -354,7 +484,115 @@ class SiteCheck(Temp):
             self.assertTrue(err.startswith("docs-site-check: "), argv)
 
 
+class Versions(Temp):
+    """docs-versions.py, as far as it runs without mike."""
+
+    def setUp(self):
+        super().setUp()
+        self.git("init", "-q", "-b", "main", ".")
+
+    def git(self, *args):
+        proc = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                              cwd=self.tmp, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.stdout
+
+    def test_list_is_silent_when_nothing_is_published(self):
+        self.assertEqual(run(VERSIONS, "version", "list", cwd=self.tmp)[:2], (0, ""))
+
+    def test_export_fails_when_nothing_is_published(self):
+        rc, out, err = run(VERSIONS, "site", "export", "out", cwd=self.tmp)
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn("no version is published on docs-versions", err)
+
+    def site_branch(self):
+        """A branch that holds a published site, as `version publish` leaves it."""
+        self.git("checkout", "-q", "--orphan", "docs-versions")
+        write(os.path.join(self.tmp, "versions.json"),
+              '[{"version": "2.0", "title": "2.0", "aliases": ["latest"]}, {"version": "1.0", "title": "1.0", "aliases": []}]')
+        for name in ("1.0", "2.0", "latest"):
+            write(os.path.join(self.tmp, name, "index.html"), name)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "site")
+        self.git("checkout", "-q", "--orphan", "main")
+        self.git("rm", "-rfq", ".")
+
+    def test_list_and_export_read_the_branch(self):
+        self.site_branch()
+        rc, out, _ = run(VERSIONS, "version", "list", cwd=self.tmp)
+        self.assertEqual((rc, out), (0, "2.0\t2.0\tlatest\n1.0\t1.0\t-\n"))
+        rc, out, _ = run(VERSIONS, "--branch=docs-versions", "site", "export", "out", cwd=self.tmp)
+        self.assertEqual((rc, out), (0, "exported\tout\t2 versions\n"))
+        self.assertEqual(slurp(os.path.join(self.tmp, "out/latest/index.html")), "latest")
+        # A second export replaces the first; a directory of other files is refused.
+        write(os.path.join(self.tmp, "out/stale.html"), "stale")
+        self.assertEqual(run(VERSIONS, "site", "export", "out", cwd=self.tmp)[0], 0)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "out/stale.html")))
+        write(os.path.join(self.tmp, "other/keep.txt"), "keep")
+        rc, _, err = run(VERSIONS, "site", "export", "other", cwd=self.tmp)
+        self.assertEqual(rc, 1)
+        self.assertIn("other holds files that are not an exported site", err)
+        self.assertEqual(slurp(os.path.join(self.tmp, "other/keep.txt")), "keep")
+
+    def test_usage_errors_exit_two(self):
+        for argv in (["publish"], ["version"], ["version", "burn"], ["version", "publish"],
+                     ["version", "publish", "latest"], ["version", "publish", "a/b"],
+                     ["version", "list", "--bogus"], ["site", "export"]):
+            rc, _, err = run(VERSIONS, *argv, cwd=self.tmp)
+            self.assertEqual(rc, 2, argv)
+            self.assertTrue(err.startswith("docs-versions: "), argv)
+
+
 class RealBuild(Temp):
+    def test_releases_publish_and_the_site_passes_its_check(self):
+        mkdocs = os.environ.get("MKDOCS")
+        mike = os.path.join(os.path.dirname(mkdocs), "mike") if mkdocs else ""
+        if not os.path.isfile(mike):
+            self.skipTest("set MKDOCS to a mkdocs with Material installed and mike beside it")
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
+                   GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid")
+        subprocess.run([*git, "init", "-q", "-b", "main", "."], cwd=self.tmp, check=True)
+        run(TOOL, "kit", "install", self.tmp)
+        page = os.path.join(self.tmp, "docs/index.md")
+        tool = os.path.join(self.tmp, "scripts/docs-versions.py")
+
+        write(page, "# Product\n")
+        subprocess.run([*git, "add", "-A"], cwd=self.tmp, check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "docs"], cwd=self.tmp, check=True)
+
+        def publish(release, text):
+            write(page, f"# Product\n\n{text}\n")
+            return subprocess.run([sys.executable, tool, "version", "publish", release, "--mike", mike],
+                                  cwd=self.tmp, env=env, capture_output=True, text=True)
+
+        def shown(release):
+            return subprocess.run([*git, "show", f"docs-versions:{release}/index.html"],
+                                  cwd=self.tmp, capture_output=True, text=True).stdout
+
+        proc = publish("1.0", "First text.")
+        self.assertEqual((proc.returncode, proc.stdout), (0, "published\t1.0\nlatest\t1.0\n"), proc.stderr)
+        proc = publish("2.0", "Second text.")
+        self.assertEqual(proc.stdout, "published\t2.0\nlatest\t2.0\n", proc.stderr)
+        self.assertIn("First text.", shown("1.0"))
+        self.assertIn("Second text.", shown("latest"))
+        # A correction to an older release replaces it and leaves latest alone.
+        proc = publish("1.0", "First text, corrected.")
+        self.assertEqual(proc.stdout, "published\t1.0\n", proc.stderr)
+        self.assertIn("corrected", shown("1.0"))
+        self.assertIn("Second text.", shown("latest"))
+        # A build that fails strict mode publishes nothing.
+        proc = publish("3.0", "[broken](absent.md)")
+        self.assertEqual((proc.returncode, proc.stdout), (1, ""))
+        self.assertIn("the strict build failed; nothing is published", proc.stderr)
+        rc, out, _ = run(tool, "version", "list", cwd=self.tmp)
+        self.assertEqual(out, "2.0\t2.0\tlatest\n1.0\t1.0\t-\n")
+        whole = os.path.join(self.tmp, "build/docs-versions")
+        self.assertEqual(run(tool, "site", "export", whole, cwd=self.tmp)[0], 0)
+        rc, text, _ = run(os.path.join(self.tmp, "scripts/docs-site-check.py"), whole)
+        self.assertEqual(rc, 0, text)
+
+
     def test_the_kit_builds_strict_and_passes_its_own_check(self):
         mkdocs = os.environ.get("MKDOCS")
         if not mkdocs or not os.path.isfile(mkdocs):
