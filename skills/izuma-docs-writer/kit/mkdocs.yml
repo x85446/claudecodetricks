@@ -51,6 +51,8 @@ nav:
       - Overview: index.md
 extra_css:
   - stylesheets/izuma.css
+extra_javascript:
+  - javascripts/izuma-versions.js
 plugins:
   - search
 markdown_extensions:
@@ -67,3 +69,8 @@ markdown_extensions:
       alternate_style: true
 extra:
   generator: false
+  # The version selector lists the releases in versions.json at the site root.
+  # `make docs-release VERSION=<release>` publishes one.
+  version:
+    provider: mike
+    alias: true

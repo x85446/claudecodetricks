@@ -38,6 +38,20 @@ definitions and acceptance criteria.
 | `documentation-procedures-template-001` Guide sections | `kit/templates/howto.md`, in the required section order. | Pages are read in `check` mode. |
 | `documentation-procedures-commands-001` Commands and expected output | Step 4 of `write` mode runs every command. | The commands are rerun in `check` mode where the product is at hand. |
 
+## Versions (`versions.md`)
+
+| Requirement | The kit meets it with | Proven by |
+| --- | --- | --- |
+| `documentation-versions-history-001` One version per release | The git branch `docs-versions`, written by `mike` (pinned in `kit/docs-requirements.txt`): a directory per release. `scripts/docs-versions.py version publish` writes one release and no other. | `docs-versions.py version list`; `docs-site-check.py`, check `versions`: every listed release has its directory, and no directory is unlisted. |
+| `documentation-versions-publish-001` Publishing a release | `make docs-release VERSION=<release>` runs `docs-versions.py version publish`: a strict build, then the release; `latest` moves only to the newest release. | `kit status` (the target runs `docs-versions.py`); the kit's tests publish two releases, a correction and a build that fails strict mode. |
+| `documentation-versions-addresses-001` Version addresses | `<site>/<release>/`, `<site>/latest/` as a copy of the newest release, and a root page that opens `latest/` by a relative address. | `make docs-versions`: `docs-site-check.py`, checks `versions` and `prefix`, on the exported site. |
+| `documentation-versions-selector-001` Version selector | `extra.version` (`provider: mike`, `alias: true`) turns on the theme's selector, which reads `versions.json` when the page opens. `docs/javascripts/izuma-versions.js` opens the same page in the selected release, or that release's home page. | `kit status` (config) and `docs-site-check.py`, check `versions`: every page carries the selector and loads the script. Switching is tried in a browser. |
+| `documentation-versions-notice-001` Notice on an older version | `docs/javascripts/izuma-versions.js` reads `versions.json` and shows the notice on a page of any release that is not marked `latest`. | `docs-site-check.py`, check `versions`: every page loads the script. The notice is seen in a browser on the exported site. |
+| `documentation-versions-search-001` Search within a version | Each release is a complete build with its own `search/search_index.json`. | `docs-site-check.py`, check `theme`, on the newest release; searched in a browser on the exported site. |
+
+`mike` is BSD-3-Clause and costs nothing. Its files stay on the build host: the
+published site is static.
+
 ## The Izuma brand
 
 | Part | Value |
@@ -59,8 +73,13 @@ definitions and acceptance criteria.
 prints one line per problem, `<check><TAB><where><TAB><what>`, then one summary
 line, `docs-site-check<TAB>pages <n><TAB>problems <n>`. It exits 0 when the site
 passes, 1 on any problem and 2 on a usage error. `--skip` drops one of `links`,
-`assets`, `brand`, `theme`, `published` and `prefix`; a repo passes it only for
-a check that its own tooling replaces.
+`assets`, `brand`, `theme`, `published`, `prefix` and `versions`; a repo passes
+it only for a check that its own tooling replaces.
+
+`<site-dir>` is one build or the site of every release, which holds
+`versions.json` at its root. In the site of every release the page checks read
+`latest/`, the `versions` check reads the whole site, and the `prefix` check
+serves it whole.
 
 The error page `404.html` is outside the `links` and `prefix` checks. MkDocs
 writes it with root-absolute URLs, because a server returns it for a missing
