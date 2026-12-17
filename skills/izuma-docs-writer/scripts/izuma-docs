@@ -8,7 +8,7 @@ Usage:
 
 Flags, in any position:
   --docs <dir>           docs source directory in the repo (default: docs)
-  --scripts <dir>        where the site check lives in the repo (default: scripts)
+  --scripts <dir>        where the kit's scripts live in the repo (default: scripts)
   --config <file>        MkDocs config in the repo (default: mkdocs.yml)
   --requirements <file>  pip requirements of the docs build (default: the first
                          of mk/docs-requirements.txt, docs-requirements.txt and
@@ -17,6 +17,9 @@ Flags, in any position:
   -h, --help             this text
 
 <repo> defaults to the current directory.
+
+The kit owns the brand, the version script (docs/javascripts/izuma-versions.js),
+the site check (docs-site-check.py) and the release publisher (docs-versions.py).
 
 A kit file has one of two owners. A `kit` file is the same in every repo:
 `install` overwrites it and `status` reports a copy that differs. A `repo` file
@@ -40,6 +43,8 @@ KIT = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
 BRAND_CSS = "stylesheets/izuma.css"
 LOGO = "assets/brand/izuma-logo-mono-white.svg"
 FAVICON = "assets/brand/favicon-32.png"
+VERSIONS_JS = "javascripts/izuma-versions.js"
+KIT_SCRIPTS = ("docs-site-check.py", "docs-versions.py")
 FEATURES = ("navigation.sections", "navigation.top", "navigation.footer",
             "search.highlight", "search.suggest", "content.code.copy")
 EXTENSIONS = ("admonition", "attr_list", "md_in_html", "def_list", "tables", "toc",
@@ -54,8 +59,14 @@ STANDARD = {
     "structure.md": ("published-001", "navigation-001", "home-001"),
     "writing.md": ("behavior-001", "style-001"),
     "procedures.md": ("actions-001", "template-001", "commands-001"),
+    "versions.md": ("history-001", "publish-001", "addresses-001", "selector-001",
+                    "notice-001", "search-001"),
 }
-MAKE_TARGETS = ("docs", "docs-check", "docs-serve", "docs-run", "docs-site-check")
+MAKE_TARGETS = ("docs", "docs-check", "docs-serve", "docs-run", "docs-site-check",
+                "docs-release", "docs-versions")
+# A target that must run a kit script.
+MAKE_RUNS = (("docs-site-check", "docs-site-check.py"), ("docs-release", "docs-versions.py"),
+             ("docs-versions", "docs-versions.py"))
 REQUIREMENT_CANDIDATES = ("mk/docs-requirements.txt", "docs-requirements.txt", "requirements.txt")
 VALUE_FLAGS = ("--docs", "--scripts", "--config", "--requirements")
 
@@ -87,8 +98,8 @@ def kit_owned(opts):
         for name in sorted(files):
             src = os.path.join(root, name)
             pairs.append((src, os.path.join(opts["docs"], os.path.relpath(src, top))))
-    pairs.append((os.path.join(KIT, "scripts", "docs-site-check.py"),
-                  os.path.join(opts["scripts"], "docs-site-check.py")))
+    for name in KIT_SCRIPTS:
+        pairs.append((os.path.join(KIT, "scripts", name), os.path.join(opts["scripts"], name)))
     return sorted(pairs, key=lambda pair: pair[1])
 
 
@@ -193,6 +204,11 @@ def check_config(repo, opts):
             out.append(("config", rel, f"theme.palette {key} is not custom in both schemes"))
     if BRAND_CSS not in many.get("extra_css[]", []):
         out.append(("config", rel, f"extra_css lacks {BRAND_CSS}"))
+    # The release history: the theme's version selector and the kit's script.
+    want("extra.version.provider", "mike")
+    want("extra.version.alias", "true")
+    if VERSIONS_JS not in many.get("extra_javascript[]", []):
+        out.append(("config", rel, f"extra_javascript lacks {VERSIONS_JS}"))
     # MkDocs enables search when the config names no plugin at all.
     if "plugins[]" in many and "search" not in many["plugins[]"]:
         out.append(("config", rel, "plugins lacks search"))
@@ -282,8 +298,10 @@ def status(repo, opts):
     for target in MAKE_TARGETS:
         if target not in targets:
             out.append(("make", target, "no such target"))
-    if "docs-site-check" in targets and "docs-site-check.py" not in make_text(repo):
-        out.append(("make", "docs-site-check", "does not run docs-site-check.py"))
+    text = make_text(repo)
+    for target, script in MAKE_RUNS:
+        if target in targets and script not in text:
+            out.append(("make", target, f"does not run {script}"))
     out += check_standard(repo, opts)
     return out
 

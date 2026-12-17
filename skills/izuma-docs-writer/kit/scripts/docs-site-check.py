@@ -23,10 +23,23 @@ Checks, each named for the requirement it verifies:
   prefix     The site serves under each --prefix (default /docs/): every page
              and every file it references returns 200 and stays under the
              prefix.                             documentation-rendering-location-001
+  versions   Every page carries the version selector and loads
+             javascripts/izuma-versions.js. In a site of every release,
+             versions.json lists a directory per release, the newest is the one
+             marked latest, latest/ holds a copy of it, and the root page opens
+             latest/.                            documentation-versions-addresses-001
+                                                 documentation-versions-selector-001
+
+<site-dir> is one build, or the site of every release, which holds
+versions.json at its root. In the site of every release the page checks read
+latest/, the newest release: an older release passed them when it was
+published and stays as it was. The versions check reads the whole site, and
+the prefix check serves it whole.
 
 Output is one line per problem, `<check><TAB><where><TAB><what>`, then one
 summary line. Exit 0 when the site passes, 1 on any problem, 2 on a usage error.
 """
+import filecmp
 import functools
 import http.server
 import json
@@ -40,7 +53,10 @@ import urllib.request
 from html.parser import HTMLParser
 from urllib.parse import unquote, urldefrag, urljoin, urlparse
 
-CHECKS = ("links", "assets", "brand", "theme", "published", "prefix")
+CHECKS = ("links", "assets", "brand", "theme", "published", "prefix", "versions")
+VERSIONS_JS = "javascripts/izuma-versions.js"
+VERSIONS_FILE = "versions.json"
+LATEST = "latest"
 LOGO = "assets/brand/izuma-logo-mono-white.svg"
 FAVICON = "assets/brand/favicon-32.png"
 CSS = "stylesheets/izuma.css"
@@ -250,11 +266,7 @@ def check_theme(site):
         if rel != "404.html" and "md-nav--primary" not in html:
             problems.append(("theme", rel, "lacks the site navigation"))
         # Material writes the enabled features into each page's configuration.
-        config = re.search(r'<script id="__config" type="application/json">(.*?)</script>', html, re.S)
-        try:
-            enabled = json.loads(config.group(1)).get("features", []) if config else []
-        except ValueError:
-            enabled = []
+        enabled = page_config(html).get("features", [])
         for feature in FEATURES:
             if feature not in enabled:
                 problems.append(("theme", rel, f"theme feature {feature} is off"))
@@ -270,6 +282,90 @@ def check_published(site):
         for path, rel in html_pages(top):
             problems.append(("published", os.path.join(name, rel),
                              f"built from docs/{name}/, an internal tree: add /{name}/ to exclude_docs"))
+    return problems
+
+
+def page_config(html):
+    """The configuration Material writes into each page."""
+    config = re.search(r'<script id="__config" type="application/json">(.*?)</script>', html, re.S)
+    try:
+        return json.loads(config.group(1)) if config else {}
+    except ValueError:
+        return {}
+
+
+def check_version_pages(site):
+    """Every page of one build shows the version selector and runs the kit's script."""
+    problems = []
+    if not os.path.isfile(os.path.join(site, VERSIONS_JS)):
+        problems.append(("versions", VERSIONS_JS, "missing from the build"))
+    for path, rel in html_pages(site):
+        html = read(path)
+        if not themed(html):
+            continue
+        if (page_config(html).get("version") or {}).get("provider") != "mike":
+            problems.append(("versions", rel, "no version selector: extra.version.provider is not mike"))
+        if not re.search(r'<script[^>]+src="[^"]*' + re.escape(VERSIONS_JS) + '"', html):
+            problems.append(("versions", rel, f"does not load {VERSIONS_JS}"))
+    return problems
+
+
+def same_tree(a, b):
+    def files(top):
+        return {os.path.relpath(os.path.join(root, name), top)
+                for root, _, names in os.walk(top) for name in names}
+    listed = files(a)
+    return listed == files(b) and all(
+        filecmp.cmp(os.path.join(a, rel), os.path.join(b, rel), shallow=False) for rel in listed)
+
+
+def check_version_site(root):
+    """The site of every release: its list, a directory per release, latest, the root page."""
+    problems = []
+
+    def problem(where, what):
+        problems.append(("versions", where, what))
+
+    try:
+        listed = json.loads(read(os.path.join(root, VERSIONS_FILE)))
+    except ValueError:
+        listed = None
+    if not isinstance(listed, list) or not all(isinstance(v, dict) and v.get("version") for v in listed or [None]):
+        problem(VERSIONS_FILE, "is not a list of versions")
+        return problems
+    names, latest = set(), []
+    for entry in listed:
+        version, aliases = str(entry["version"]), [str(a) for a in entry.get("aliases") or []]
+        for name in [version] + aliases:
+            names.add(name)
+            if not os.path.isfile(os.path.join(root, name, "index.html")):
+                problem(VERSIONS_FILE, f"lists {name}, which has no home page in the site")
+        if LATEST in aliases:
+            latest.append(version)
+    newest = str(listed[0]["version"])
+    if len(latest) != 1:
+        problem(VERSIONS_FILE, f"marks {len(latest)} versions as {LATEST}, want one")
+    elif latest[0] != newest:
+        problem(VERSIONS_FILE, f"marks {latest[0]} as {LATEST}; the newest release is {newest}")
+    elif all(os.path.isdir(os.path.join(root, name)) for name in (newest, LATEST)) \
+            and not same_tree(os.path.join(root, newest), os.path.join(root, LATEST)):
+        problem(LATEST, f"differs from {newest}, the newest release")
+    for name in sorted(os.listdir(root)):
+        if os.path.isdir(os.path.join(root, name)) and not name.startswith(".") and name not in names:
+            problem(name, f"a directory that {VERSIONS_FILE} does not list")
+    home = os.path.join(root, "index.html")
+    if not os.path.isfile(home):
+        problem("index.html", f"missing: the site root does not open {LATEST}/")
+        return problems
+    html = read(home)
+    parser = AllRefs()
+    parser.feed(html)
+    targets = parser.refs + re.findall(r"url=([^\"'>\s]+)", html) + re.findall(r'replace\(\s*"([^"]*)"', html)
+    if not targets:
+        problem("index.html", f"does not open {LATEST}/")
+    for target in sorted(set(targets)):
+        if target != LATEST + "/":
+            problem("index.html", f"opens {target}, want {LATEST}/")
     return problems
 
 
@@ -306,6 +402,8 @@ def check_prefix(site, prefix):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         base = f"http://127.0.0.1:{server.server_address[1]}"
         seen, queue, pages = set(), [base + prefix], 0
+        if os.path.isfile(os.path.join(target, VERSIONS_FILE)):
+            queue.append(base + prefix + VERSIONS_FILE)
         while queue:
             url = queue.pop()
             if url in seen:
@@ -377,7 +475,11 @@ def main(argv):
         print("docs-site-check: usage: docs-site-check.py <site-dir> [--prefix <path>]... [--skip <check>]...",
               file=sys.stderr)
         return 2
-    site = os.path.abspath(site)
+    whole = os.path.abspath(site)
+    # The site of every release holds its list at the root; the page checks
+    # then read the newest release.
+    versioned = os.path.isfile(os.path.join(whole, VERSIONS_FILE))
+    site = os.path.join(whole, LATEST) if versioned and os.path.isdir(os.path.join(whole, LATEST)) else whole
     pages = sum(1 for _ in html_pages(site))
     problems = []
     if pages == 0:
@@ -389,9 +491,13 @@ def main(argv):
         problems += check_theme(site)
     if "published" not in skip:
         problems += check_published(site)
+    if "versions" not in skip:
+        problems += check_version_pages(site)
+        if versioned:
+            problems += check_version_site(whole)
     if "prefix" not in skip:
         for prefix in prefixes or ["/docs/"]:
-            problems += check_prefix(site, prefix)
+            problems += check_prefix(whole, prefix)
     seen = set()
     for item in problems:
         if item not in seen:
