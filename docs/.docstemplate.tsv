@@ -18,6 +18,7 @@ engineering/requirements/generic/language.md	778351f8c2909949651359cb3990b3ae327
 engineering/requirements/generic/paths.md	941377ea7c10e335e5733284afdbb819ac1d928f
 engineering/requirements/generic/testing/testing.md	3b0d2e9c8877e946510a0dad5109c760db27b1cb
 engineering/requirements/generic/testing/unittest.md	0741879c8faaa0869ba2d41436e90e7323643afa
+engineering/requirements/generic/tui/framework.md	d979f821c9cb40c91c4a1f86c8726b563beef3ec
 ops/requirements/.rules.md	7bf1d0d36d24590f3806d1c95ccafad43d17cff9
 ops/requirements/generic/ingress.md	d946f813bb6958c0ffe30e7fce5f99bc979062a9
 ops/requirements/generic/platform.md	5b7ebd08208f02da6d71b28d7552711c5c86fbbe
