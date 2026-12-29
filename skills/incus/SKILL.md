@@ -95,6 +95,8 @@ $INCUS_PREFIX incus launch <image> <remote>:<name> \
   -d root,size=<disk>GiB
 ```
 
+**Never pass `--target`** to a command that creates an instance (`launch`, `init`, `create`, `copy`, `import`) unless the user explicitly asks for a specific cluster member. See [Remote or cluster member](#remote-or-cluster-member).
+
 After launch:
 
 1. **Wait for boot** — poll `incus list <remote>:<name>` until status is `RUNNING` and an IPv4 is assigned. Up to 60s.
@@ -105,6 +107,21 @@ After launch:
 6. **Report** success: remote, name, IP, ssh alias, ssh config file edited.
 
 **Before creating, check the repetition heuristic** (see below).
+
+### Remote or cluster member
+
+A remote is an endpoint. When it fronts a cluster, any member can host the instance, and the cluster's scheduler picks one. A remote often shares its name with the member it connects through, and with an SSH host. The name still means the remote.
+
+| The user says | Meaning | Command |
+|---|---|---|
+| "use incus on X", "make a VM on X", "put it on X" | X is the remote; the cluster places the instance | `incus launch <image> X:<name>` |
+| "pin it to member Y", "use `--target Y`", "it must land on node Y of the cluster" | Y is a cluster member | `incus launch <image> X:<name> --target Y` |
+
+- `--target` bypasses the scheduler and its placement scriptlet. Repeated pins to the entry member overload it until it runs out of memory.
+- A `--target` in a knowledge file, an old command or a script is not a request from the user. Leave it out.
+- If the scheduler refuses to place the instance, report its error. Do not work around it with `--target`.
+- To see where an instance landed, read the `L` column: `incus list <remote>:<name> -c nsL`.
+- The rule covers creation only. Commands that need a member, such as `incus info <remote>: --target <member>` or per-member storage and network setup, still use it.
 
 ### Exec
 
@@ -246,6 +263,7 @@ If the file doesn't exist, create it with at least the Defaults section.
 5. **Never modify existing `~/.ssh/config.d/<file>` entries** — only insert new ones at the correct alphabetical position.
 6. **Don't delete machines you didn't create in this session** without explicit confirmation. The user may have important state.
 7. **`incusmagic` is remote-aware (v1.3.0+).** Pass `<remote>:<name>` inline, or set the default via `--remote NAME` / `-R NAME` / `INCUS_REMOTE` env. The script lives at `~/workspace/izuma/site-infra/ansible/roles/incusHost/files/incusmagic`; on cypressMini it's symlinked into `~/bin/incusmagic` and `~/bin/im` so any interactive shell can invoke it. Non-container args (profile / network / image names) are unaffected by the remote prefix.
+8. **Never create an instance with `--target`** unless the user explicitly names a cluster member to pin it to. "On X" names the remote.
 
 ## Example invocations
 
