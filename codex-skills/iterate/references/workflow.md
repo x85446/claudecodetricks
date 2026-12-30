@@ -305,6 +305,26 @@ A step or team can look busy while accomplishing nothing if it starts waiting on
 3. Before any wall, read `docs/environment.md` when it exists (`$product` stage 9, the proven inventory). A need it lists `ready` whose probe fails is drift: re-run the row's own Proof after the self-heal, and report with the row's recorded location. A need it lists `operator:` is a known wall, and the stuck report quotes the row's act verbatim. A need it does not list is reported with `env gap: <need>`, so stage 9 gains the row. Then, if `$accounts` reports it genuinely needs the user — a brand-new credential/API key to generate, a new SSH key to authorize on the remote side, an account that doesn't exist yet, a physical/MFA action — this is exactly the existing "wall only a human can clear" stuck condition (see Step 5's stuck-report shape below). Report it **immediately**, do not burn the 5-cycle cap first (there is nothing to retry — the access genuinely doesn't exist yet), and phrase the ask as one crisp, actionable request naming exactly what's needed (the credential type, where it goes, or the exact command the user needs to run). The user re-invokes `$iterate` the instant it's supplied, which resumes from state exactly like any other blocker — this is the "iterate with the owner to get access" loop, not a dead stop.
 4. **Never proceed past a failed probe to start the wait loop anyway, hoping it resolves.** A step or team whose access probe hasn't passed does not get to move on to its next step — same treatment as any other unmet Nb. Independent steps/teams that don't need this particular access proceed normally per rule 16 (one blocked outcome doesn't block others).
 
+### Chain plans — the resume loop
+
+A plan with `Chain:` constraints builds a chain: an installer, an upgrader, a builder, any program that runs ordered stages against a target. `$iterate-planner-chain` wrote its six pairs (harness, write, debug pass, re-verify, clean pass, confirmation pass), and they run as written, in order. The loop is the method: rule 11's "Na is a hint" covers how a stage gets fixed, never the order of the passes or where a run starts.
+
+Rerunning from stage 1 after every fix costs 1+2+…+N stage runs to find N errors. Resuming at the failed stage costs 2N. That difference is days on a 30-stage installer.
+
+- **Write, then run.** The write step finishes every stage before the first run. Never run the chain stage by stage while writing it.
+- **Lint before every run.** The language's syntax check, its analyzer and the chain's `--dry-run` cost seconds, and a pass costs minutes.
+- **Debug pass: resume, never restart.** Run once from `clean`. At the first error: name the stage, fix the cause in the chain's code and commit it, restore the checkpoint taken before that stage, and resume there (`--from <stage>`). Checkpoint after every green stage. Continue to the last stage. A fix that exists only on the target is not a fix.
+- **A stage that cannot be re-entered** (no checkpoint precedes it, or it is irreversible on the target): fix the code, repair the target by hand to the state the stage leaves, log `hand-fixed: stage <n> — <what>`, and resume at the next stage.
+- **Re-verify in parallel.** Every stage the debug pass fixed or hand-fixed runs alone (`--only <stage>`) on a clone of its predecessor's checkpoint. Launch the clones in one batch, each through `iterate-run run`. Fix what fails and run that stage again.
+- **Clean pass.** Restore `clean` and run stage 1 to the last stage with no intervention. An error goes back through the debug loop at that stage, and the pass starts again from `clean`. The pass is green on one full run with zero errors and zero hand-fixes, followed by a second run on the finished target that exits 0 and changes nothing.
+- **Confirmation pass.** Restore `clean` and run the chain once more as its user runs it: the shipped command, the download cache off, no checkpoints. An error returns to the clean pass.
+- **The cycle cap counts one stage failing the same way.** Rule 7's five cycles apply to one stage that still fails with the same error after five fixes. A debug pass that finds thirty errors in thirty stages is thirty fixes and zero cycles, and a clean pass that restarts after a fix is the loop working.
+- **A pass is machine time, not a test.** It runs through `iterate-run run` at whatever length the chain takes. The long-running-test rule covers the chain's test cases and never its passes.
+- **The harness is scratch.** The target guest, its checkpoints, the clones and the download cache go in `## Running resources` as `scratch`. The chain's code, config and shipped artifact never reference them.
+- **Log every failure** in Status/Log as `stage <n>: <error> → <fix commit>`. The count of those lines and of `hand-fixed:` lines is what each pass's validation reads.
+
+A direct `$iterate <task>` run whose task is a chain gets the same block: before Step 2 writes the state file, invoke `$iterate-planner-chain` with the task, and write the six pairs and the `Chain:` constraints it returns.
+
 ## Steps
 
 ### 1. Parse the instructions
@@ -647,6 +667,7 @@ cannot* — a credential, a physical action, a decision only they can make.
 
 33. **Where a thing runs is izmachine's call.** Every machine a step needs comes from `$izmachine` with a `needs` directive in the project's `.iz`; izmachine picks the host. A host named by a plan, the oracle or memory is a default the executor drops when it fails (the placement test above), and only a host the user named is held to. Another OS is never a wall, and work is never deferred because the current machine cannot run it.
 34. **`docs/environment.md` is the inventory of walls.** When it exists, every guest is one of its Machines keys and every access probe is its row's Proof; a `ready` row that fails is drift re-probed after self-heal, an `operator:` row is a known wall quoted verbatim, and a need it lacks is logged `env gap: <need>` so stage 9 gains the row.
+35. **A chain plan runs the resume loop.** A plan with `Chain:` constraints builds an installer, an upgrader, a builder or another program of ordered stages, and its passes run as written (see "Chain plans"): write every stage before the first run; in the debug pass fix a failed stage in the chain's code and resume at that stage from the checkpoint before it, never from stage 1; re-verify touched stages in parallel on clones; repeat the clean pass from `clean` until one full run has zero errors and zero hand-fixes; then run the confirmation pass with the harness and the download cache off. The five-cycle cap counts one stage failing the same way, never a pass. A pass is machine time under `iterate-run run`, not a long-running test.
 
 ## Example trigger
 

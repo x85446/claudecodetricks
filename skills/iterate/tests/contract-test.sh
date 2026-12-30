@@ -10,16 +10,20 @@
 #   contract-4  triage has the Executor-defect row with `I can fix`
 #   contract-5  every family member carries the family version and its
 #               installed copy matches the source
+#   contract-6  a chain is planned by /iterate-planner-chain and run as the
+#               resume loop: planner Step 4.5 and rule 40, the six pairs, and
+#               /iterate rule 38
 #
 #   bash skills/iterate/tests/contract-test.sh     # from the repo
 #
-# Exits 0 when all five pass, 1 otherwise.
+# Exits 0 when all six pass, 1 otherwise.
 #
 # TESTMASTER: id=contract-1 tier=? parallel=yes
 # TESTMASTER: id=contract-2 tier=? parallel=yes
 # TESTMASTER: id=contract-3 tier=? parallel=yes
 # TESTMASTER: id=contract-4 tier=? parallel=yes
 # TESTMASTER: id=contract-5 tier=? parallel=yes
+# TESTMASTER: id=contract-6 tier=? parallel=yes
 
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -87,5 +91,24 @@ for m in $members; do
     diff -rq "$SK/$m" "$INSTALLED/$m" >/dev/null 2>&1 || why="${why:+$why; }$m installed copy differs"
 done
 if [ -z "$why" ]; then pass contract-5; else fail contract-5 "$why"; fi
+
+# contract-6
+PLANNER_WORKFLOW="$SK/iterate-planner/reference/workflow.md"
+CHAIN="$SK/iterate-planner-chain/SKILL.md"
+p40=$(grep -E '^40\. \*\*' "$PLANNER_WORKFLOW")
+r38=$(grep -E '^38\. \*\*' "$ITERATE_WORKFLOW")
+why=""
+grep -q '^### 4\.5\. Chain detection' "$PLANNER_WORKFLOW" || why="planner Step 4.5 missing"
+grep -q '^9\.6\. \*\*`chain` is a modifier' "$PLANNER_WORKFLOW" || why="${why:+$why; }planner op 9.6 missing"
+printf '%s' "$p40" | grep -q 'iterate-planner-chain' || why="${why:+$why; }planner rule 40 does not name the sub-planner"
+for pair in C1a C2a C3a C4a C5a C6a; do
+    grep -q "^$pair\. " "$CHAIN" 2>/dev/null || why="${why:+$why; }chain block lacks $pair"
+done
+grep -q 'Chain: resume, never restart' "$CHAIN" 2>/dev/null || why="${why:+$why; }chain block lacks the resume constraint"
+grep -q 'confirmation pass runs with it off' "$CHAIN" 2>/dev/null || why="${why:+$why; }download cache is not harness-only"
+printf '%s' "$r38" | grep -q 'never from stage 1' || why="${why:+$why; }iterate rule 38 does not forbid the restart"
+printf '%s' "$r38" | grep -q 'never a pass' || why="${why:+$why; }iterate rule 38 does not scope the cycle cap"
+grep -q '^### Chain plans' "$ITERATE_WORKFLOW" || why="${why:+$why; }iterate Chain plans section missing"
+if [ -z "$why" ]; then pass contract-6; else fail contract-6 "$why"; fi
 
 [ "$fails" -eq 0 ]

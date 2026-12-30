@@ -169,13 +169,15 @@ If a current plan exists and the user just describes more work, **add it to the 
 
 9.5. **`skip` is a modifier, never an op.** If `$1` contains a skip trigger, strip it from the request text, set the suppression per Step 5.8, and route the *remainder* through the ops above (a bare `skip` with nothing left routes to op 10). Never treat `skip` as the plan's subject matter.
 
+9.6. **`chain` is a modifier, never an op.** If `$1` starts with `chain` or carries a chain trigger ("chain `<task>`", "plan it as a chain", "chain plan", "the chain way", "resume loop"), strip the trigger, force Step 4.5's chain planning for the work described, and route the *remainder* through the ops above: a current plan gains the chain's steps, and "new plan" or an empty `plans/` makes one. "not a chain" or "no chain" suppresses Step 4.5 for that request, with one audit-trail line: `chain planning skipped by explicit request`.
+
 10. **default (the common case)** — anything else describing work:
    - a current plan exists → **add to / refine the current plan** (proceed through the Steps below, targeting the current plan file). If the current plan has `teamed: true`, also run the cheap single-step Team classification (see "Auto-classify on add" below) on each newly added step — this is O(1) per step, never a full re-teamify. If the current plan is flat, it stays flat on ordinary refinement (adding to a flat plan never auto-teamifies mid-stream — that would re-cluster on every add; use the explicit teamify trigger if the plan has grown enough to warrant it).
    - no plans exist → create the first plan (name from `iterate-run name next`, set current) — same flat-by-default and feature-branch-naming path as op 9.
 
 **Staging authorizes execution, and it survives editing.** `status: queued` approves the plan for an unattended launch, including every edit a human or an AI makes to it before execution starts, so nobody re-stages after refining a step, a validation, a constraint, a team or a dependency. Every op that changes a plan — 3 (remove-from), 4 (add-to-named), 4.6 and 4.8 (depends), 5 (teamify), 6 (flatify), 10 (default add/refine) — first checks the plan's execution state: `phase: executing`, or a live owner in `iterate-run plan graph --json`, refuses the edit in one line and leaves the file untouched, because an executor is reading it; otherwise the edit is saved and an existing `status: queued` line stays byte-identical, with no mention of staging in the reply. Only `unstage` (op 4.5) removes the line. Op 8 (roll) and op 9 (new plan) write unstaged files: a successor and a fresh draft are staged only by an explicit `stage`. `/iterate` clears the line itself on the transition to executing, and the conductor launches only queued, unblocked, or already-executing plans — never a bare yellow one.
 
-For ops 3–6 and 9–10, run the oracle merge (Step 4) AND the access preflight scan (Step 5) on whatever plan you end up writing/refining — including add-to-named and default-add operations, so newly added steps get oracle-aware validations and any newly-introduced access dependency gets a verification step. (Ops 7 and 8 move existing content without re-planning it — no oracle/preflight re-run there.)
+For ops 3–6 and 9–10, run the oracle merge (Step 4), chain detection (Step 4.5) AND the access preflight scan (Step 5) on whatever plan you end up writing/refining — including add-to-named and default-add operations, so newly added steps get oracle-aware validations and any newly-introduced access dependency gets a verification step. (Ops 7 and 8 move existing content without re-planning it — no oracle/preflight re-run there.)
 
 ### FFIV macro — recognized anywhere in `$1` or an added step
 
@@ -262,6 +264,17 @@ A full worked oracle-merge example (buzzword match → folded Steps, Constraints
 #### When oracle has no matching entries
 
 The plan is written without oracle augmentation. Note in the audit trail: "Oracle scanned, 0 matches. Buzzwords in plan: [list]. Use `/oracle add <buzzword>` to register one."
+
+### 4.5. Chain detection (mandatory scan, every plan, every refinement)
+
+A **chain** is a program that runs ordered stages against a target, where each stage needs the result of the stage before it: an installer, an upgrader, a migrator, a provisioner, a builder, a compile or packaging pipeline, as a script or a binary. One full run takes minutes and a failure at stage N hides every error after N, so a chain is built with the **resume loop**: fix the failed stage in code, resume at that stage, reach the last stage, then prove it with full runs from a clean target. Rerunning from stage 1 after every fix costs 1+2+…+N stage runs to find N errors, and the loop costs 2N.
+
+1. **Scan the request and every step for chain work**: the plan builds, rewrites or extends a chain. The test is structural, not the noun: about five or more ordered stages, each consuming the result of the last, run against a machine or a work tree. A script of a few commands, a library change and one build command are not chains.
+2. **Found, or the request carries the `chain` modifier (op 9.6)**: invoke the Skill tool with `iterate-planner-chain` and the chain's description in the user's own words. When its procedure is already loaded in this conversation, follow it without a second invocation. It returns the **chain block**: the stage map, six Na/Nb pairs (harness, write, debug pass, re-verify, clean pass, confirmation pass), the `Chain:` constraints, and the behavioral statements for Step 5.9.
+3. **Fold the block in as written.** Its six pairs keep their order and sit where the chain's work belongs in the plan, ahead of the standing finishers. Steps the request stated for the chain merge into the block's write step. Copy every `Chain:` constraint verbatim. Steps 5 through 5.11 then run over the block's steps like any others: the placement test owns the target and its clones, Step 5.6 owns every harness tool, Step 5.7 tags each step, and Step 5.9 takes the block's behavioral statements.
+4. **A pass is a run of the deliverable, not a test.** The debug, clean and confirmation passes run at whatever length the chain takes. Step 5.10 bounds the chain's test cases and never its passes, and the passes need no `Long tests:` line.
+5. **The harness stays out of the product.** Checkpoints, clones and the download cache serve the speed of the worker that builds the chain. No step ships them, and the confirmation pass runs with them off.
+6. **Nothing found**: note `chain scan: no chain work` in the audit trail and move on.
 
 ### 5. Access preflight scan (mandatory, every plan, every refinement)
 
@@ -475,6 +488,7 @@ version: <X.Y.Z>               # release plans only — the version the user con
 - Timing: <known duration for a specific operation, if the oracle has one>
 - Access: <target> — <capability needed>, verified via step <N> (one per access dependency found)
 - Long tests: none — not built: <property> (Step 5.10; omit when nothing needs a long run)   (or: "<the user's words>" — <test ids>)
+- Chain: <chain> — <N> stages on <target>; passes: debug (step <a>), re-verify (step <b>), clean (step <c>), confirmation (step <d>) (Step 4.5; one line per `Chain:` constraint the chain block returns, omitted when the plan builds no chain)
 - Depends on: <the packages, binaries, or schema this plan builds on> (from plan <name>) <!-- name what must EXIST, not "stage N merged to main": a predecessor lands its green work even when one feature parks, so a merge-phrased gate is stricter than the real dependency and stalls the queue. The plans named here go on the key block's depends: line, which is what the conductor reads -->
 
 ## Teams
@@ -727,6 +741,8 @@ correct way to bump.
 38. **Order lives in `depends:` and graph positions, never in steps.** A typed plan name obeys the same prerequisite gate as every other entry path. A plan's predecessors are its key-block `depends:` line; the conductor holds a plan whose predecessor has not landed, and runs every plan with nothing unfinished behind it in any order. Never write a "stage the next plan" step, and never sequence work by staging one plan at a time: stage the plans that are approved, and let the graph order them (`iterate-run plan graph` shows it). A plan whose predecessors live in another project names them in its Goal and `## Blocks`, not on `depends:`.
 
 39. **One request makes one plan.** Ops 9 and 10 write or refine exactly one plan. A request with numbered parts, several surfaces, several repos, or parts that depend on each other is still one plan: each part becomes steps, its dependency becomes step order, and a step that needs an earlier part's output validates against it. Different surfaces, sequential dependencies, a long step list and one-branch-per-surface tidiness are never reasons to split. A second plan is written only when the user's words ask for it, or for a release (op 8.7) or a milestone plans step; a part that turns out to be blocked mid-execution is rolled to a successor by `/iterate`, not pre-split here.
+
+40. **A chain is planned by the chain sub-planner.** A plan that builds, rewrites or extends an installer, an upgrader, a builder or any other program of ordered stages gets its steps from `/iterate-planner-chain` (Step 4.5), folded in as written: write the chain to completion, debug pass that resumes at the failed stage, parallel re-verify, clean pass, confirmation pass. Never plan a chain as "run it, fix the first error, run it again from the top", never drop or reorder a pass unless the user's own words do, and never ship the harness (checkpoints, clones, the download cache) in the product. The passes are runs of the deliverable, so Step 5.10 does not bound them.
 
 ## Shared execution admission
 
