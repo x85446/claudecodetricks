@@ -296,7 +296,7 @@ test-hook: build  ## Test hooks with sample JSON input
 tutorial-box-test:  ## Render test for the tutorial runtime's boxes and menu on a pty at 60/80/132 columns (box-1..box-7)
 	$(Q)bash skills/tutorial/tests/box-test.sh
 
-iterate-contract-test:  ## Iterate family contract-expansion rules, in source and as installed (contract-1..contract-5)
+iterate-contract-test:  ## Iterate family contract-expansion rules, in source and as installed (contract-1..contract-6)
 	$(Q)bash skills/iterate/tests/contract-test.sh
 
 coverage: check-tools  ## Generate test coverage report
